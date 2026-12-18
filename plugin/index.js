@@ -34,6 +34,9 @@ function hasAccount(accountId) {
 }
 let uidCache = new Map();
 let roomCache = new Map();
+let playbackUrlCache = new Map();
+const PLAYBACK_URL_CACHE_TTL_MS = 120_000;
+const PLAYBACK_URL_CACHE_LIMIT = 80;
 const nativeBridge = new TogetherBridge();
 let shutdownHookBound = false;
 let apiProcess = null;
@@ -691,7 +694,7 @@ function publicAccounts() {
 }
 
 function getApiBase() {
-    return normalizeApiBase(process.env.NETEASE_NATIVE_API_BASE || settings.api_base);
+    return normalizeApiBase(process.env.NETEASE_NATIVE_API_BASE || settings?.api_base);
 }
 
 function buildFixedUrl(endpoint, params = {}) {
@@ -714,16 +717,31 @@ export async function requestNetease(endpoint, { method = 'GET', params = {}, co
         const paramCookie = payload.cookie;
         delete payload.cookie;
         const effectiveCookie = cleanText(cookie || paramCookie, 8192);
-        // Never place login cookies in GET query strings (they leak into URLs/logs,
-        // and NeteaseCloudMusicApi's apicache keys GET responses by URL alone).
-        const upperMethod = effectiveCookie ? 'POST' : String(method).toUpperCase();
+        const originalMethod = String(method).toUpperCase();
+        // Keep non-secret read query params in the URL for originally-GET endpoints so
+        // upstream caches/proxies that ignore POST bodies never collide different songIds
+        // or playlistIds, while login cookies stay strictly in headers/body (never in URLs).
+        const urlParams = {};
+        if (originalMethod === 'GET') {
+            for (const [key, value] of Object.entries(payload)) {
+                if (!/cookie|music_u|csrf|token/i.test(key)) {
+                    urlParams[key] = value;
+                }
+            }
+        }
+        const upperMethod = effectiveCookie ? 'POST' : originalMethod;
         if (effectiveCookie) {
             payload.cookie = effectiveCookie;
         }
 
-        const url = buildFixedUrl(endpoint, upperMethod === 'GET' ? payload : {});
+        const url = buildFixedUrl(endpoint, urlParams);
         const headers = {
             Accept: 'application/json',
+            // NeteaseCloudMusicApi mounts apicache globally across all HTTP methods
+            // using req.originalUrl + req.cookies (ignoring req.body), which otherwise
+            // serves the first song's URL/lyrics for 2 minutes on subsequent POST calls.
+            'x-apicache-bypass': 'true',
+            'x-apicache-force-fetch': 'true',
         };
         if (upperMethod !== 'GET') {
             headers['Content-Type'] = 'application/json';
@@ -946,40 +964,161 @@ function normalizePlaylistPrivacy(value) {
     return '0';
 }
 
-async function resolveSongPlaybackUrl(songId, cookie, level = 'standard') {
-    const { body } = await requestNetease('/song/url/v1', {
-        params: {
-            id: songId,
-            level: ['standard', 'higher', 'exhigh', 'lossless'].includes(level)
-                ? level
-                : 'standard',
-        },
-        cookie,
-    });
+function levelToBitrate(level) {
+    if (level === 'lossless') {
+        return 999000;
+    }
+    if (level === 'exhigh') {
+        return 320000;
+    }
+    if (level === 'higher') {
+        return 192000;
+    }
+    return 128000;
+}
+
+function parseResolvedPlaybackEntry(body, fallbackLevel = 'standard', expectedSongId = '') {
     const data = Array.isArray(body?.data)
         ? body.data
         : Array.isArray(upstreamData(body)?.data)
             ? upstreamData(body).data
             : [];
-    const url = cleanText(data[0]?.url, 2000);
+    const targetId = cleanText(expectedSongId, 80);
+    const entry = targetId
+        ? data.find(item => item && (
+            item.id === undefined
+            || item.id === null
+            || String(item.id) === targetId
+        ))
+        : data[0];
+    const url = cleanText(entry?.url, 2000);
     if (!url) {
-        throw new PublicError('网易云未返回可播放地址，歌曲可能需要会员、已下架或当前账号无权播放', 502);
+        return null;
     }
     let parsed;
     try {
         parsed = new URL(url);
     } catch {
-        throw new PublicError('网易云返回了无效的歌曲地址', 502);
+        return null;
     }
     if (!['http:', 'https:'].includes(parsed.protocol)) {
-        throw new PublicError('网易云返回了不支持的歌曲地址协议', 502);
+        return null;
     }
     return {
         url: parsed.toString(),
-        type: cleanText(data[0]?.type, 40),
-        level: cleanText(data[0]?.level, 40),
-        size: Number(data[0]?.size) || 0,
+        type: cleanText(entry?.type, 40),
+        level: cleanText(entry?.level, 40) || fallbackLevel,
+        size: Number(entry?.size) || 0,
+        freeTrial: Boolean(entry?.freeTrialInfo),
     };
+}
+
+function rememberPlaybackUrl(cacheKey, value) {
+    if (!cacheKey || !value?.url) {
+        return;
+    }
+    playbackUrlCache.delete(cacheKey);
+    playbackUrlCache.set(cacheKey, {
+        value,
+        expiresAt: Date.now() + PLAYBACK_URL_CACHE_TTL_MS,
+    });
+    while (playbackUrlCache.size > PLAYBACK_URL_CACHE_LIMIT) {
+        playbackUrlCache.delete(playbackUrlCache.keys().next().value);
+    }
+}
+
+export async function resolveSongPlaybackUrl(
+    songId,
+    cookie,
+    level = 'standard',
+    { cacheKey = '', bypassCache = false } = {},
+) {
+    const safeLevel = ['standard', 'higher', 'exhigh', 'lossless'].includes(level)
+        ? level
+        : 'standard';
+    if (cacheKey && !bypassCache) {
+        const cached = playbackUrlCache.get(cacheKey);
+        if (cached && cached.expiresAt > Date.now()) {
+            return { ...cached.value, fromCache: true };
+        }
+        playbackUrlCache.delete(cacheKey);
+    }
+
+    // NetEase's mobile eapi /song/url/v1 frequently returns -460 ("检测到您的网络环境存在风险")
+    // when called without mobile anti-cheat signing. Prefer Web API (weapi) and PC API (api)
+    // first, then fall back to checkToken, legacy /song/url, and anonymous weapi for public tracks.
+    const attempts = [
+        {
+            endpoint: '/song/url/v1',
+            params: { id: songId, level: safeLevel, crypto: 'weapi' },
+            cookie,
+        },
+        {
+            endpoint: '/song/url/v1',
+            params: { id: songId, level: safeLevel, crypto: 'api' },
+            cookie,
+        },
+        {
+            endpoint: '/song/url/v1',
+            params: { id: songId, level: safeLevel, checkToken: true },
+            cookie,
+        },
+        {
+            endpoint: '/song/url',
+            params: { id: songId, br: levelToBitrate(safeLevel), crypto: 'weapi' },
+            cookie,
+        },
+    ];
+    if (cookie) {
+        attempts.push({
+            endpoint: '/song/url/v1',
+            params: { id: songId, level: safeLevel, crypto: 'weapi' },
+            cookie: '',
+        });
+    }
+
+    let trialFallback = null;
+    let sawEmptySuccess = false;
+    let lastError = null;
+    for (const attempt of attempts) {
+        try {
+            const { body } = await requestNetease(attempt.endpoint, {
+                params: attempt.params,
+                cookie: attempt.cookie,
+            });
+            const resolved = parseResolvedPlaybackEntry(body, safeLevel, songId);
+            if (!resolved) {
+                const rawList = Array.isArray(body?.data)
+                    ? body.data
+                    : Array.isArray(upstreamData(body)?.data)
+                        ? upstreamData(body).data
+                        : [];
+                if (rawList.some(item => item && String(item.id) === String(songId) && !item.url)) {
+                    sawEmptySuccess = true;
+                }
+                continue;
+            }
+            if (!resolved.freeTrial) {
+                rememberPlaybackUrl(cacheKey, resolved);
+                return resolved;
+            }
+            trialFallback ||= resolved;
+        } catch (error) {
+            lastError = error;
+        }
+    }
+    if (trialFallback) {
+        rememberPlaybackUrl(cacheKey, trialFallback);
+        return trialFallback;
+    }
+    if (!sawEmptySuccess && lastError instanceof PublicError && lastError.status === 504) {
+        throw lastError;
+    }
+    throw new PublicError(
+        (!sawEmptySuccess && cleanText(lastError?.message, 240))
+            || '网易云未返回可播放地址，歌曲可能需要会员、已下架或当前账号无权播放',
+        502,
+    );
 }
 
 function normalIdList(value) {
@@ -1548,6 +1687,7 @@ export async function init(router) {
         }
         settings.activeAccountId = accountId;
         uidCache.delete(accountId);
+        playbackUrlCache.clear();
         writeConfig();
         await nativeBridge.stopService();
         response.json({
@@ -1677,6 +1817,7 @@ export async function init(router) {
         account.nickname = profile.nickname;
         account.userId = profile.userId;
         uidCache.delete(targetAccountId);
+        playbackUrlCache.clear();
         writeConfig();
         response.json({
             code: 803,
@@ -1698,6 +1839,7 @@ export async function init(router) {
         account.userId = '';
         uidCache.delete(accountId);
         roomCache.delete(accountId);
+        playbackUrlCache.clear();
         writeConfig();
         response.json({ ok: true });
     }));
@@ -2020,12 +2162,10 @@ export async function init(router) {
         if (!/^\d{1,20}$/.test(songId)) {
             throw new PublicError('songId 必须是数字歌曲 ID');
         }
+        const { accountId } = getActiveAccount();
         const cookie = activeCookieOrThrow();
-        const playback = await resolveSongPlaybackUrl(
-            songId,
-            cookie,
-            cleanText(request.query.level, 40) || 'standard',
-        );
+        const level = cleanText(request.query.level, 40) || 'standard';
+        const cacheKey = `${accountId}:${songId}:${level}`;
         const upstreamHeaders = {
             Accept: '*/*',
             Referer: 'https://music.163.com/',
@@ -2034,18 +2174,30 @@ export async function init(router) {
         if (request.headers.range) {
             upstreamHeaders.Range = request.headers.range;
         }
-        let upstream;
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 30_000);
-        try {
-            upstream = await fetch(playback.url, {
-                headers: upstreamHeaders,
-                signal: controller.signal,
+        const fetchUpstream = async playbackUrl => {
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 30_000);
+            try {
+                return await fetch(playbackUrl, {
+                    headers: upstreamHeaders,
+                    signal: controller.signal,
+                });
+            } catch {
+                throw new PublicError('读取网易云音频失败，请稍后重试', 502);
+            } finally {
+                clearTimeout(timeout);
+            }
+        };
+
+        let playback = await resolveSongPlaybackUrl(songId, cookie, level, { cacheKey });
+        let upstream = await fetchUpstream(playback.url);
+        if (!upstream.ok && playback.fromCache && [401, 403, 410].includes(upstream.status)) {
+            playbackUrlCache.delete(cacheKey);
+            playback = await resolveSongPlaybackUrl(songId, cookie, level, {
+                cacheKey,
+                bypassCache: true,
             });
-        } catch {
-            throw new PublicError('读取网易云音频失败，请稍后重试', 502);
-        } finally {
-            clearTimeout(timeout);
+            upstream = await fetchUpstream(playback.url);
         }
         if (!upstream.ok) {
             throw new PublicError(`网易云音频请求失败 (${upstream.status})`, 502);
@@ -2062,7 +2214,7 @@ export async function init(router) {
                 response.setHeader(name, value);
             }
         }
-        response.setHeader('Cache-Control', 'private, max-age=300');
+        response.setHeader('Cache-Control', 'private, no-cache');
         response.setHeader('X-Content-Type-Options', 'nosniff');
         if (!upstream.body) {
             response.end();

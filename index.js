@@ -798,6 +798,7 @@ const state = {
     qrObserver: null,
     qrSyncing: false,
     windowResizeBound: false,
+    floatingLyricsPointerHandler: null,
 };
 
 function initializeSettings() {
@@ -813,15 +814,18 @@ function initializeSettings() {
     if (!['player', 'together', 'playlists', 'prompts', 'account'].includes(extension_settings[EXTENSION_KEY].activeTab)) {
         extension_settings[EXTENSION_KEY].activeTab = 'player';
     }
-    if (!['playlist', 'search'].includes(extension_settings[EXTENSION_KEY].playerSource)) {
+    if (!['playlist', 'tracks', 'search'].includes(extension_settings[EXTENSION_KEY].playerSource)) {
         extension_settings[EXTENSION_KEY].playerSource = 'playlist';
     }
     state.playerSource = extension_settings[EXTENSION_KEY].playerSource;
+    if (typeof extension_settings[EXTENSION_KEY].playlistDrawerOpen !== 'boolean') {
+        extension_settings[EXTENSION_KEY].playlistDrawerOpen = false;
+    }
     if (typeof extension_settings[EXTENSION_KEY].continuousPlayback !== 'boolean') {
         extension_settings[EXTENSION_KEY].continuousPlayback = true;
     }
     if (typeof extension_settings[EXTENSION_KEY].characterAutoSelect !== 'boolean') {
-        extension_settings[EXTENSION_KEY].characterAutoSelect = true;
+        extension_settings[EXTENSION_KEY].characterAutoSelect = false;
     }
     if (typeof extension_settings[EXTENSION_KEY].conversationTools !== 'boolean') {
         extension_settings[EXTENSION_KEY].conversationTools = false;
@@ -831,6 +835,9 @@ function initializeSettings() {
     }
     if (typeof extension_settings[EXTENSION_KEY].floatingLyrics !== 'boolean') {
         extension_settings[EXTENSION_KEY].floatingLyrics = false;
+    }
+    if (typeof extension_settings[EXTENSION_KEY].floatingLyricsLocked !== 'boolean') {
+        extension_settings[EXTENSION_KEY].floatingLyricsLocked = false;
     }
     if (typeof extension_settings[EXTENSION_KEY].lyricTranslation !== 'boolean') {
         extension_settings[EXTENSION_KEY].lyricTranslation = true;
@@ -1101,9 +1108,9 @@ function activateTab(tab, { persist = true } = {}) {
 }
 
 function activatePlayerSource(source, { persist = true } = {}) {
-    const selected = ['playlist', 'search'].includes(source) ? source : 'playlist';
+    const selected = ['playlist', 'tracks', 'search'].includes(source) ? source : 'playlist';
     state.playerSource = selected;
-    state.playerSelectionSource = selected;
+    state.playerSelectionSource = selected === 'search' ? 'search' : 'playlist';
     document.querySelectorAll('[data-nmcnative-player-source]').forEach(button => {
         const active = button.dataset.nmcnativePlayerSource === selected;
         button.classList.toggle('active', active);
@@ -1115,6 +1122,53 @@ function activatePlayerSource(source, { persist = true } = {}) {
     if (persist && extension_settings[EXTENSION_KEY]) {
         extension_settings[EXTENSION_KEY].playerSource = selected;
         saveSettingsDebounced();
+    }
+}
+
+function isPlaylistDrawerOpen() {
+    return extension_settings[EXTENSION_KEY]?.playlistDrawerOpen === true;
+}
+
+function updatePlaylistDrawerToggleMeta() {
+    const toggle = element('nmcnativePlaylistDrawerToggle');
+    if (!toggle) {
+        return;
+    }
+    const open = isPlaylistDrawerOpen();
+    const activePlaylist = state.playerPlaylists.find(
+        item => String(item.id) === String(element('nmcnativePlayerPlaylist')?.value || ''),
+    );
+    toggle.setAttribute('aria-expanded', String(open));
+    const suffix = activePlaylist?.name ? `（当前：${activePlaylist.name}）` : '';
+    toggle.title = `${open ? '收起歌单栏' : '展开歌单栏'}${suffix}`;
+}
+
+function setPlaylistDrawerOpen(open, { source = null, persist = true } = {}) {
+    const nextOpen = Boolean(open);
+    if (extension_settings[EXTENSION_KEY]) {
+        extension_settings[EXTENSION_KEY].playlistDrawerOpen = nextOpen;
+        if (persist) {
+            saveSettingsDebounced();
+        }
+    }
+    const drawer = element('nmcnativePlaylistDrawer');
+    if (drawer) {
+        drawer.hidden = !nextOpen;
+    }
+    if (nextOpen && source) {
+        activatePlayerSource(source, { persist });
+    }
+    updatePlaylistDrawerToggleMeta();
+    if (nextOpen && state.loggedIn && state.playerPlaylists.length === 0 && !state.busy) {
+        void withBusy('正在读取歌单...', refreshPlayerPlaylists);
+    }
+}
+
+function togglePlaylistDrawer() {
+    if (isPlaylistDrawerOpen()) {
+        setPlaylistDrawerOpen(false);
+    } else {
+        setPlaylistDrawerOpen(true, { source: 'playlist' });
     }
 }
 
@@ -1210,6 +1264,16 @@ function setBusy(isBusy, label = '处理中...') {
         'nmcnativeCloseFloatingBtn',
         'nmcnativeOpenFloatingBtn',
         'nmcnativeDockBackBtn',
+        'nmcnativePlaylistDrawerToggle',
+        'nmcnativeClosePlaylistDrawer',
+        'nmcnativePlayerToggle',
+        'nmcnativePlayerPrevious',
+        'nmcnativePlayerNext',
+        'nmcnativeLyricTranslationToggle',
+        'nmcnativeFloatingLyricsToggle',
+        'nmcnativeFloatingLyricsLockToggle',
+        'nmcnativeFloatingLyricsLock',
+        'nmcnativeFlResetPos',
         'nmcnativeOptFloatingBall',
         'nmcnativeOptQrEntry',
         'nmcnativeOptWandEntry',
@@ -1393,6 +1457,7 @@ function renderPlaylistChoices({
     playlists,
     query = '',
     onSelect,
+    onPeekTracks = null,
 }) {
     const list = element(listId);
     const select = element(selectId);
@@ -1415,14 +1480,17 @@ function renderPlaylistChoices({
         list.append(empty);
         return;
     }
-    filtered.forEach((playlist, index) => {
+    const audio = element('nmcnativePlayerAudio');
+    const audioPlaying = Boolean(audio?.src && !audio.paused);
+    filtered.forEach(playlist => {
+        const isSelected = String(playlist.id) === String(select.value || '');
         const row = document.createElement('button');
         row.type = 'button';
         row.className = 'nmcnative-playlist-choice';
         row.dataset.playlistId = String(playlist.id);
         row.setAttribute('role', 'option');
-        row.setAttribute('aria-selected', String(String(playlist.id) === String(select.value || '')));
-        if (row.getAttribute('aria-selected') === 'true') {
+        row.setAttribute('aria-selected', String(isSelected));
+        if (isSelected) {
             row.classList.add('selected');
         }
 
@@ -1445,12 +1513,37 @@ function renderPlaylistChoices({
         name.textContent = playlist.name || '未命名歌单';
         const meta = document.createElement('span');
         meta.className = 'nmcnative-playlist-meta';
-        meta.textContent = `${Number(playlist.trackCount) || 0} 首`;
+        const isActiveLoaded = onPeekTracks
+            && isSelected
+            && String(state.loadedPlaylistTracksId) === String(playlist.id);
+        const statusSuffix = isActiveLoaded
+            ? (audioPlaying && state.playerSelectionSource === 'playlist' ? ' · 正在播放' : ' · 当前歌单')
+            : '';
+        meta.textContent = `${Number(playlist.trackCount) || 0} 首${statusSuffix}`;
         body.append(name, meta);
         row.append(mark, body);
-        row.addEventListener('click', () => {
+
+        if (onPeekTracks) {
+            const peek = document.createElement('span');
+            peek.className = 'nmcnative-playlist-peek';
+            peek.dataset.playlistAction = 'tracks';
+            peek.title = '查看歌单内曲目';
+            const peekLabel = document.createElement('span');
+            peekLabel.textContent = '曲目';
+            const peekIcon = document.createElement('i');
+            peekIcon.className = 'fa-solid fa-angle-right';
+            peekIcon.setAttribute('aria-hidden', 'true');
+            peek.append(peekLabel, peekIcon);
+            row.append(peek);
+        }
+
+        row.addEventListener('click', event => {
             select.value = String(playlist.id);
             updatePlaylistChoiceSelection(listId, select.value);
+            if (onPeekTracks && event.target.closest?.('[data-playlist-action="tracks"]')) {
+                onPeekTracks(playlist);
+                return;
+            }
             onSelect?.(playlist);
         });
         list.append(row);
@@ -1475,22 +1568,37 @@ function renderPlayerPlaylistChoices() {
                 'nmcnativePlayerPlaylistSummary',
                 `${playlist.name || '未命名歌单'} · ${Number(playlist.trackCount) || 0} 首`,
             );
-            void withBusy('正在读取歌单歌曲...', loadPlayerPlaylistTracks);
+            void withBusy(
+                `正在播放歌单「${playlist.name || '未命名歌单'}」...`,
+                () => loadPlayerPlaylistTracks({ autoplay: true }),
+            );
+        },
+        onPeekTracks: playlist => {
+            state.playerSelectionSource = 'playlist';
+            activatePlayerSource('tracks');
+            if (
+                String(state.loadedPlaylistTracksId) === String(playlist.id)
+                && state.playerPlaylistTracks.length > 0
+            ) {
+                renderPlayerPlaylistTrackChoices();
+                return;
+            }
+            state.playerPlaylistTracks = [];
+            renderPlayerPlaylistTrackChoices('正在读取歌曲...');
+            void withBusy('正在读取歌单曲目...', () => loadPlayerPlaylistTracks({ autoplay: false }));
         },
     });
     const searchWrap = element('nmcnativePlayerPlaylistSearchField');
     if (searchWrap) {
         searchWrap.hidden = state.playerPlaylists.length <= 5 && !element('nmcnativePlayerPlaylistSearch')?.value;
     }
-    const visibleCount = state.playerPlaylists.filter(
-        playlist => playlistMatches(playlist, element('nmcnativePlayerPlaylistSearch')?.value),
-    ).length;
     setPlaylistSummary(
         'nmcnativePlayerPlaylistSummary',
         state.playerPlaylists.length
             ? `${state.playerPlaylists.length} 个歌单`
             : state.loggedIn ? '暂无歌单' : '未登录',
     );
+    updatePlaylistDrawerToggleMeta();
 }
 
 function renderTargetPlaylistChoices() {
@@ -1775,7 +1883,7 @@ async function checkQr(key, targetAccountId, token) {
             closeQrPanel();
             setMessage(`账号 ${accountName(targetAccountId)} 登录成功。`, 'success');
             await refreshStatus({ silent: true });
-            await Promise.allSettled([refreshCurrentPlaylist(), refreshPlaylists()]);
+            await Promise.allSettled([refreshCurrentPlaylist(), refreshPlaylists(), refreshPlayerPlaylists()]);
             return;
         }
         if (result.code === 800) {
@@ -2436,6 +2544,10 @@ function renderFloatingLyricsStyleControls() {
     if (quickBox) {
         quickBox.checked = floatingLyricsEnabled();
     }
+    const lockBox = element('nmcnativeFloatingLyricsLock');
+    if (lockBox) {
+        lockBox.checked = floatingLyricsLocked();
+    }
 
     const colorBindings = [
         ['nmcnativeFlPrimaryColor', 'nmcnativeFlPrimaryHex', colors.primaryColor],
@@ -2556,6 +2668,12 @@ function bindFloatingLyricsStyleEvents() {
     element('nmcnativeFloatingLyricsQuick')?.addEventListener('change', event => {
         setFloatingLyrics(event.target.checked);
     });
+    element('nmcnativeFloatingLyricsLock')?.addEventListener('change', event => {
+        setFloatingLyricsLocked(event.target.checked, { notify: true });
+    });
+    element('nmcnativeFlResetPos')?.addEventListener('click', () => {
+        resetFloatingLyricsPosition({ notify: true });
+    });
     element('nmcnativeFlReset')?.addEventListener('click', () => {
         updateFloatingLyricsStyle({}, { resetAll: true });
     });
@@ -2622,6 +2740,40 @@ function floatingLyricsEnabled() {
     return extension_settings[EXTENSION_KEY]?.floatingLyrics === true;
 }
 
+function floatingLyricsLocked() {
+    return extension_settings[EXTENSION_KEY]?.floatingLyricsLocked === true;
+}
+
+function syncFloatingLyricsLockState(targetNode = element('nmcnativeFloatingLyricsPanel')) {
+    if (!targetNode) {
+        return;
+    }
+    const locked = floatingLyricsLocked();
+    targetNode.classList.toggle('nmcnative-float-locked', locked);
+    targetNode.dataset.locked = String(locked);
+    if (locked) {
+        targetNode.classList.remove('nmcnative-float-dragging', 'nmcnative-float-expanded');
+        targetNode.title = '';
+    } else {
+        targetNode.classList.remove('nmcnative-float-peek-unlock');
+        targetNode.title = targetNode.classList.contains('nmcnative-float-expanded')
+            ? '按住任意位置拖动 · 点击收起'
+            : '按住任意位置拖动 · 点击常驻工具栏';
+    }
+}
+
+function resetFloatingLyricsPosition({ notify = false } = {}) {
+    extension_settings[EXTENSION_KEY].floatingLyricsPosition = null;
+    const node = element('nmcnativeFloatingLyricsPanel');
+    if (node) {
+        applyFloatingLyricsPosition(node);
+    }
+    saveSettingsDebounced();
+    if (notify) {
+        setMessage('悬浮歌词已恢复底部居中位置。', 'info');
+    }
+}
+
 function ensureFloatingLyrics() {
     let node = element('nmcnativeFloatingLyricsPanel');
     if (node) {
@@ -2634,16 +2786,23 @@ function ensureFloatingLyrics() {
     node.hidden = true;
     node.setAttribute('role', 'status');
     node.setAttribute('aria-live', 'off');
-    node.title = '点击显示详细信息';
+    node.title = '按住任意位置拖动 · 点击常驻工具栏';
     node.innerHTML = `
         <div class="nmcnative-float-bar">
-            <span class="nmcnative-float-grip" title="拖动移动位置（双击归位）" aria-hidden="true"><i class="fa-solid fa-grip-lines"></i></span>
+            <span class="nmcnative-float-grip" title="按住歌词任意位置拖动（双击顶栏归位）" aria-hidden="true"><i class="fa-solid fa-grip-lines"></i></span>
             <span class="nmcnative-float-song"></span>
             <button type="button" class="nmcnative-float-btn" data-float-action="toggle" title="播放/暂停" aria-label="播放/暂停"><i class="fa-solid fa-play"></i></button>
             <button type="button" class="nmcnative-float-btn" data-float-action="next" title="下一首" aria-label="下一首"><i class="fa-solid fa-forward-step"></i></button>
             <button type="button" class="nmcnative-float-btn" data-float-action="translation" title="切换中文翻译" aria-label="切换中文翻译">译</button>
             <button type="button" class="nmcnative-float-btn" data-float-action="style" title="自定义歌词颜色与字体" aria-label="自定义歌词颜色与字体"><i class="fa-solid fa-palette"></i></button>
+            <button type="button" class="nmcnative-float-btn" data-float-action="lock" title="锁定歌词位置（锁定后不可挪动且点击穿透）" aria-label="锁定歌词位置"><i class="fa-solid fa-lock-open"></i></button>
             <button type="button" class="nmcnative-float-btn" data-float-action="close" title="关闭悬浮歌词" aria-label="关闭悬浮歌词"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="nmcnative-float-unlock-wrap">
+            <button type="button" class="nmcnative-float-unlock-btn" data-float-action="unlock" title="解锁悬浮歌词（恢复拖动）" aria-label="解锁悬浮歌词">
+                <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                <span>已锁定 · 解锁</span>
+            </button>
         </div>
         <p class="nmcnative-float-line"></p>
         <p class="nmcnative-float-translation"></p>
@@ -2652,6 +2811,7 @@ function ensureFloatingLyrics() {
     bindFloatingLyrics(node);
     applyFloatingLyricsStyle();
     applyFloatingLyricsPosition(node);
+    syncFloatingLyricsLockState(node);
     return node;
 }
 
@@ -2673,20 +2833,44 @@ function applyFloatingLyricsPosition(node) {
 function bindFloatingLyrics(node) {
     const bar = node.querySelector('.nmcnative-float-bar');
     let drag = null;
-    bar.addEventListener('pointerdown', event => {
-        if (event.button !== 0 || event.target.closest('button')) {
+    let suppressClickUntil = 0;
+
+    node.addEventListener('pointerdown', event => {
+        if (floatingLyricsLocked() || event.button !== 0 || event.target.closest('button')) {
             return;
         }
         const rect = node.getBoundingClientRect();
-        drag = { id: event.pointerId, dx: event.clientX - rect.left, dy: event.clientY - rect.top };
-        bar.setPointerCapture(event.pointerId);
-        node.classList.add('nmcnative-float-dragging');
-        event.preventDefault();
+        drag = {
+            id: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            dx: event.clientX - rect.left,
+            dy: event.clientY - rect.top,
+            moved: false,
+        };
     });
-    bar.addEventListener('pointermove', event => {
+    node.addEventListener('pointermove', event => {
         if (!drag || drag.id !== event.pointerId) {
             return;
         }
+        if (floatingLyricsLocked()) {
+            drag = null;
+            node.classList.remove('nmcnative-float-dragging');
+            return;
+        }
+        if (!drag.moved) {
+            if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4) {
+                return;
+            }
+            drag.moved = true;
+            try {
+                node.setPointerCapture(event.pointerId);
+            } catch {
+                // Ignore if pointer capture is unavailable on synthetic events.
+            }
+            node.classList.add('nmcnative-float-dragging');
+        }
+        event.preventDefault();
         extension_settings[EXTENSION_KEY].floatingLyricsPosition = {
             x: Math.round(event.clientX - drag.dx),
             y: Math.round(event.clientY - drag.dy),
@@ -2697,22 +2881,42 @@ function bindFloatingLyrics(node) {
         if (!drag || drag.id !== event.pointerId) {
             return;
         }
+        const wasMoved = drag.moved;
         drag = null;
         node.classList.remove('nmcnative-float-dragging');
-        saveSettingsDebounced();
+        if (wasMoved) {
+            suppressClickUntil = performance.now() + 90;
+            try {
+                if (node.hasPointerCapture?.(event.pointerId)) {
+                    node.releasePointerCapture(event.pointerId);
+                }
+            } catch {
+                // Ignore release errors.
+            }
+            saveSettingsDebounced();
+        }
     };
-    bar.addEventListener('pointerup', endDrag);
-    bar.addEventListener('pointercancel', endDrag);
+    node.addEventListener('pointerup', endDrag);
+    node.addEventListener('pointercancel', endDrag);
     bar.addEventListener('dblclick', event => {
-        if (event.target.closest('button')) {
+        if (floatingLyricsLocked() || event.target.closest('button')) {
             return;
         }
-        extension_settings[EXTENSION_KEY].floatingLyricsPosition = null;
-        applyFloatingLyricsPosition(node);
-        saveSettingsDebounced();
+        resetFloatingLyricsPosition({ notify: true });
     });
     node.addEventListener('click', event => {
+        if (performance.now() < suppressClickUntil) {
+            event.preventDefault();
+            return;
+        }
         const action = event.target.closest('[data-float-action]')?.dataset.floatAction;
+        if (action === 'unlock') {
+            setFloatingLyricsLocked(false, { notify: true });
+            return;
+        }
+        if (floatingLyricsLocked()) {
+            return;
+        }
         const audio = element('nmcnativePlayerAudio');
         if (action === 'toggle') {
             if (audio?.src) {
@@ -2726,11 +2930,15 @@ function bindFloatingLyrics(node) {
                 activateTab('player');
             }
         } else if (action === 'next') {
-            void withBusy('正在切换下一首...', () => playNextPlayerSong());
+            void playNextPlayerSong().catch(error => {
+                setMessage(error?.message || '切换下一首失败', 'error');
+            });
         } else if (action === 'translation') {
             setLyricTranslation(!lyricTranslationEnabled());
         } else if (action === 'style') {
             openFloatingLyricsStylePanel();
+        } else if (action === 'lock') {
+            setFloatingLyricsLocked(true, { notify: true });
         } else if (action === 'close') {
             setFloatingLyrics(false);
         } else if (!action && !event.target.closest('.nmcnative-float-bar')) {
@@ -2742,6 +2950,25 @@ function bindFloatingLyrics(node) {
             setFloatingLyricsExpanded(node, false);
         }
     });
+    if (state.floatingLyricsPointerHandler) {
+        window.removeEventListener('pointermove', state.floatingLyricsPointerHandler);
+    }
+    state.floatingLyricsPointerHandler = event => {
+        if (node.hidden || !floatingLyricsLocked()) {
+            if (node.classList.contains('nmcnative-float-peek-unlock')) {
+                node.classList.remove('nmcnative-float-peek-unlock');
+            }
+            return;
+        }
+        const rect = node.getBoundingClientRect();
+        const pad = 6;
+        const inside = event.clientX >= rect.left - pad
+            && event.clientX <= rect.right + pad
+            && event.clientY >= rect.top - pad
+            && event.clientY <= rect.bottom + pad;
+        node.classList.toggle('nmcnative-float-peek-unlock', inside);
+    };
+    window.addEventListener('pointermove', state.floatingLyricsPointerHandler, { passive: true });
     window.addEventListener('resize', () => {
         if (!node.hidden) {
             applyFloatingLyricsPosition(node);
@@ -2750,8 +2977,11 @@ function bindFloatingLyrics(node) {
 }
 
 function setFloatingLyricsExpanded(node, expanded) {
+    if (floatingLyricsLocked()) {
+        return;
+    }
     node.classList.toggle('nmcnative-float-expanded', Boolean(expanded));
-    node.title = expanded ? '点击歌词收起' : '点击显示详细信息';
+    node.title = expanded ? '按住任意位置拖动 · 点击收起' : '按住任意位置拖动 · 点击常驻工具栏';
     if (node.classList.contains('nmcnative-float-placed')) {
         applyFloatingLyricsPosition(node);
     }
@@ -2793,6 +3023,7 @@ function renderFloatingLyrics() {
     const node = ensureFloatingLyrics();
     node.hidden = false;
     applyFloatingLyricsStyle();
+    syncFloatingLyricsLockState(node);
     const audio = element('nmcnativePlayerAudio');
     node.querySelector('.nmcnative-float-song').textContent = song
         ? `${song.name}${song.artist ? ` - ${song.artist}` : ''}`
@@ -2813,6 +3044,7 @@ function renderFloatingLyrics() {
 function updateLyricOptionControls() {
     const translation = lyricTranslationEnabled();
     const floating = floatingLyricsEnabled();
+    const locked = floatingLyricsLocked();
     const translationChip = element('nmcnativeLyricTranslationToggle');
     if (translationChip) {
         translationChip.setAttribute('aria-pressed', String(translation));
@@ -2825,6 +3057,15 @@ function updateLyricOptionControls() {
     if (floatingChip) {
         floatingChip.setAttribute('aria-pressed', String(floating));
     }
+    const lockChip = element('nmcnativeFloatingLyricsLockToggle');
+    if (lockChip) {
+        lockChip.hidden = !floating;
+        lockChip.setAttribute('aria-pressed', String(locked));
+        const lockLabel = locked ? '悬浮歌词已锁定（点击解锁）' : '锁定悬浮歌词位置';
+        lockChip.title = lockLabel;
+        lockChip.setAttribute('aria-label', lockLabel);
+        lockChip.innerHTML = `<i class="fa-solid ${locked ? 'fa-lock' : 'fa-lock-open'}" aria-hidden="true"></i>`;
+    }
     const translationBox = element('nmcnativeLyricTranslation');
     if (translationBox) {
         translationBox.checked = translation;
@@ -2834,6 +3075,10 @@ function updateLyricOptionControls() {
         if (floatingBox) {
             floatingBox.checked = floating;
         }
+    }
+    const lockBox = element('nmcnativeFloatingLyricsLock');
+    if (lockBox) {
+        lockBox.checked = locked;
     }
     element('nmcnativePlayerLyrics')?.classList.toggle('nmcnative-hide-translation', !translation);
 }
@@ -2852,6 +3097,23 @@ function setFloatingLyrics(enabled) {
     updateLyricOptionControls();
     applyUiTheme(extension_settings[EXTENSION_KEY].uiTheme, { persist: false });
     renderFloatingLyrics();
+}
+
+function setFloatingLyricsLocked(locked, { notify = false } = {}) {
+    const nextLocked = Boolean(locked);
+    extension_settings[EXTENSION_KEY].floatingLyricsLocked = nextLocked;
+    saveSettingsDebounced();
+    updateLyricOptionControls();
+    renderFloatingLyricsStyleControls();
+    syncFloatingLyricsLockState();
+    if (notify) {
+        setMessage(
+            nextLocked
+                ? '悬浮歌词已锁定位置（点击穿透底板；鼠标移到歌词右上角可点「解锁」）。'
+                : '悬浮歌词已解锁，按住歌词任意位置即可挪动。',
+            'info',
+        );
+    }
 }
 
 function parseLrc(lyricText, translatedText = '') {
@@ -3062,10 +3324,51 @@ function renderPlayerProgress() {
         toggle.innerHTML = `<i class="fa-solid ${playing ? 'fa-pause' : 'fa-play'}" aria-hidden="true"></i>`;
         toggle.title = label;
         toggle.setAttribute('aria-label', label);
-        toggle.disabled = !audio?.src;
+        const canQuickPlay = Boolean(
+            audio?.src
+            || state.playerPlaylistTracks.length
+            || state.playerPlaylists.length
+            || state.loggedIn,
+        );
+        toggle.disabled = !canQuickPlay;
     }
     element('nmcnativeNowPlaying')?.setAttribute('data-playing', String(Boolean(audio?.src && !audio.paused)));
     updateExternalPlayerWidgets();
+}
+
+async function reportAudioLoadFailure(songId, songName, expectedLoadToken) {
+    if (!songId || expectedLoadToken !== state.playerLoadToken) {
+        return;
+    }
+    let detail = '';
+    try {
+        const probe = await fetch(
+            `${backendBase()}/song-audio/${encodeURIComponent(songId)}?level=standard&v=${encodeURIComponent(expectedLoadToken)}`,
+            {
+                headers: {
+                    ...getRequestHeaders(),
+                    Range: 'bytes=0-0',
+                },
+                signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(8000) : undefined,
+            },
+        );
+        if (!probe.ok) {
+            const payload = await probe.json().catch(() => ({}));
+            detail = String(payload?.error || '').trim();
+        } else {
+            void probe.body?.cancel?.();
+        }
+    } catch {
+        // Fall back to standard message below.
+    }
+    if (expectedLoadToken !== state.playerLoadToken) {
+        return;
+    }
+    const titlePrefix = songName ? `播放《${songName}》失败：` : '音频加载失败：';
+    setMessage(
+        `${titlePrefix}${detail || '歌曲可能需要会员、已下架或当前账号无权播放。'}`,
+        'error',
+    );
 }
 
 async function loadPlayerSong(song, { autoplay = false, queue = null } = {}) {
@@ -3085,9 +3388,16 @@ async function loadPlayerSong(song, { autoplay = false, queue = null } = {}) {
         state.playerQueueIndex = state.playerQueue.findIndex(
             item => String(item.id) === String(state.playerSong.id),
         );
-    } else if (!state.playerQueue.some(item => String(item.id) === String(state.playerSong.id))) {
-        state.playerQueue = [state.playerSong];
-        state.playerQueueIndex = 0;
+    } else {
+        const existingIndex = state.playerQueue.findIndex(
+            item => String(item.id) === String(state.playerSong.id),
+        );
+        if (existingIndex >= 0) {
+            state.playerQueueIndex = existingIndex;
+        } else {
+            state.playerQueue = [state.playerSong];
+            state.playerQueueIndex = 0;
+        }
     }
     setText('nmcnativePlayerSong', state.playerSong.name);
     setText(
@@ -3108,6 +3418,9 @@ async function loadPlayerSong(song, { autoplay = false, queue = null } = {}) {
             })
             .catch(() => {});
     }
+    if (state.playerPlaylists.length) {
+        renderPlayerPlaylistChoices();
+    }
     if (state.playerPlaylistTracks.length) {
         renderPlayerPlaylistTrackChoices();
     }
@@ -3118,8 +3431,14 @@ async function loadPlayerSong(song, { autoplay = false, queue = null } = {}) {
     if (!audio) {
         return;
     }
-    audio.src = `${backendBase()}/song-audio/${encodeURIComponent(state.playerSong.id)}?level=standard`;
+    try {
+        audio.pause();
+    } catch {
+        // Ignore pause errors on uninitialized media elements.
+    }
+    audio.src = `${backendBase()}/song-audio/${encodeURIComponent(state.playerSong.id)}?level=standard&v=${loadToken}`;
     audio.dataset.songId = state.playerSong.id;
+    audio.dataset.loadToken = String(loadToken);
     audio.load();
     renderPlayerProgress();
     if (autoplay) {
@@ -3128,9 +3447,13 @@ async function loadPlayerSong(song, { autoplay = false, queue = null } = {}) {
             if (loadToken === state.playerLoadToken) {
                 setMessage(`正在酒馆中播放《${state.playerSong.name}》。`, 'success');
             }
-        } catch {
+        } catch (playError) {
             if (loadToken === state.playerLoadToken) {
-                setMessage('浏览器阻止了自动播放，请点击播放器上的播放按钮。', 'info');
+                if (playError?.name === 'NotAllowedError') {
+                    setMessage('浏览器阻止了自动播放，请点击播放器上的播放按钮。', 'info');
+                } else if (playError?.name !== 'AbortError') {
+                    await reportAudioLoadFailure(state.playerSong.id, state.playerSong.name, loadToken);
+                }
             }
         }
     }
@@ -3151,7 +3474,7 @@ async function loadPlayerSong(song, { autoplay = false, queue = null } = {}) {
             }
         }
     } catch (error) {
-        if (loadToken === state.playerLoadToken) {
+        if (loadToken === state.playerLoadToken && !audio.error) {
             setMessage(error?.message || '歌词读取失败', 'error');
         }
     }
@@ -3226,9 +3549,15 @@ function renderPlayerPlaylistTrackChoices(emptyText = '') {
     setPlaylistSummary(
         'nmcnativePlayerTrackSummary',
         state.playerPlaylistTracks.length
-            ? [activePlaylist?.name, `${state.playerPlaylistTracks.length} 首`].filter(Boolean).join(' · ')
-            : emptyText || '',
+            ? [activePlaylist?.name || '全部歌单', `${state.playerPlaylistTracks.length} 首`].filter(Boolean).join(' · ')
+            : emptyText || activePlaylist?.name || '全部歌单',
     );
+    const tracksTabBtn = element('nmcnativeSourceTracks');
+    if (tracksTabBtn) {
+        tracksTabBtn.textContent = state.playerPlaylistTracks.length
+            ? `曲目 (${state.playerPlaylistTracks.length})`
+            : '曲目';
+    }
     if (!state.playerPlaylistTracks.length) {
         const empty = document.createElement('p');
         empty.className = 'nmcnative-list-empty';
@@ -3282,18 +3611,18 @@ function renderPlayerPlaylistTrackChoices(emptyText = '') {
                 item.setAttribute('aria-selected', String(isSelected));
             });
             state.playerSelectionSource = 'playlist';
-            void withBusy(`正在播放《${track.name || '歌曲'}》...`, async () => {
-                await loadPlayerSong(track, {
-                    autoplay: true,
-                    queue: state.playerPlaylistTracks,
-                });
+            void loadPlayerSong(track, {
+                autoplay: true,
+                queue: state.playerPlaylistTracks,
+            }).catch(error => {
+                setMessage(error?.message || String(error), 'error');
             });
         });
         list.append(row);
     });
 }
 
-async function loadPlayerPlaylistTracks({ silent = false } = {}) {
+async function loadPlayerPlaylistTracks({ silent = false, autoplay = false } = {}) {
     const playlistId = element('nmcnativePlayerPlaylist')?.value;
     if (!playlistId) {
         throw new Error('请先选择歌单');
@@ -3314,7 +3643,9 @@ async function loadPlayerPlaylistTracks({ silent = false } = {}) {
             select.value = String(state.playerPlaylistTracks[0].id);
         }
     }
+    renderPlayerPlaylistChoices();
     renderPlayerPlaylistTrackChoices();
+    renderPlayerProgress();
     const playlist = state.playerPlaylists.find(
         item => String(item.id) === String(playlistId),
     );
@@ -3323,6 +3654,17 @@ async function loadPlayerPlaylistTracks({ silent = false } = {}) {
             'nmcnativePlayerPlaylistSummary',
             `${state.playerPlaylists.length || 1} 个歌单`,
         );
+    }
+    if (autoplay) {
+        if (!state.playerPlaylistTracks.length) {
+            setMessage(`歌单「${playlist?.name || '当前歌单'}」中没有可播放的歌曲。`, 'info');
+            return;
+        }
+        await loadPlayerSong(state.playerPlaylistTracks[0], {
+            autoplay: true,
+            queue: state.playerPlaylistTracks,
+        });
+        return;
     }
     if (!silent) {
         setMessage(`已加载「${playlist?.name || '歌单'}」中的 ${state.playerPlaylistTracks.length} 首歌曲，点击即可播放。`, 'success');
@@ -3423,11 +3765,11 @@ function renderPlayerSearchResults() {
                 item.classList.toggle('current', isSelected);
                 item.setAttribute('aria-selected', String(isSelected));
             });
-            void withBusy(`正在播放《${song.name || '歌曲'}》...`, async () => {
-                await loadPlayerSong(song, {
-                    autoplay: true,
-                    queue: state.playerSearchResults,
-                });
+            void loadPlayerSong(song, {
+                autoplay: true,
+                queue: state.playerSearchResults,
+            }).catch(error => {
+                setMessage(error?.message || String(error), 'error');
             });
         });
         list.append(row);
@@ -3464,6 +3806,14 @@ async function playCurrentTogetherSong() {
     });
 }
 
+function hasActiveCharacterOrGroup() {
+    const context = getContext();
+    const hasCard = context?.characterId !== undefined
+        && context?.characterId !== null
+        && Boolean(context?.characters?.[context.characterId]);
+    return hasCard || Boolean(context?.groupId);
+}
+
 async function playNextPlayerSong({ automatic = false } = {}) {
     if (automatic && !extension_settings[EXTENSION_KEY].continuousPlayback) {
         return;
@@ -3471,10 +3821,12 @@ async function playNextPlayerSong({ automatic = false } = {}) {
     if (!state.playerQueue.length) {
         throw new Error('播放队列为空');
     }
-    if (state.playerAutoAdvancing) {
+    if (automatic && state.playerAutoAdvancing) {
         return;
     }
-    state.playerAutoAdvancing = true;
+    if (automatic) {
+        state.playerAutoAdvancing = true;
+    }
     const startLoadToken = state.playerLoadToken;
     const startEpoch = state.accountEpoch;
     try {
@@ -3484,8 +3836,10 @@ async function playNextPlayerSong({ automatic = false } = {}) {
         );
         let selected = null;
         if (
-            extension_settings[EXTENSION_KEY].characterAutoSelect
+            automatic
+            && extension_settings[EXTENSION_KEY].characterAutoSelect
             && state.playerQueue.length > 1
+            && (hasActiveCharacterOrGroup() || secondaryAiModuleEnabled('autoNext'))
         ) {
             const queueCandidates = state.playerQueue
                 .filter(item => String(item.id) !== currentId)
@@ -3538,7 +3892,9 @@ async function playNextPlayerSong({ automatic = false } = {}) {
             'success',
         );
     } finally {
-        state.playerAutoAdvancing = false;
+        if (automatic) {
+            state.playerAutoAdvancing = false;
+        }
     }
 }
 
@@ -5837,6 +6193,7 @@ function injectStyles() {
             padding: 16px 18px 18px;
         }
         .nmcnative-floating-window .nmcnative-viewport::-webkit-scrollbar,
+        .nmcnative-floating-window .nmcnative-playlist-vlist::-webkit-scrollbar,
         .nmcnative-floating-window .nmcnative-track-list::-webkit-scrollbar,
         .nmcnative-floating-window .nmcnative-lyrics::-webkit-scrollbar,
         .nmcnative-floating-window .nmcnative-chat-history::-webkit-scrollbar,
@@ -5844,6 +6201,7 @@ function injectStyles() {
             width: 5px;
         }
         .nmcnative-floating-window .nmcnative-viewport::-webkit-scrollbar-track,
+        .nmcnative-floating-window .nmcnative-playlist-vlist::-webkit-scrollbar-track,
         .nmcnative-floating-window .nmcnative-track-list::-webkit-scrollbar-track,
         .nmcnative-floating-window .nmcnative-lyrics::-webkit-scrollbar-track,
         .nmcnative-floating-window .nmcnative-chat-history::-webkit-scrollbar-track,
@@ -5851,6 +6209,7 @@ function injectStyles() {
             background: transparent;
         }
         .nmcnative-floating-window .nmcnative-viewport::-webkit-scrollbar-thumb,
+        .nmcnative-floating-window .nmcnative-playlist-vlist::-webkit-scrollbar-thumb,
         .nmcnative-floating-window .nmcnative-track-list::-webkit-scrollbar-thumb,
         .nmcnative-floating-window .nmcnative-lyrics::-webkit-scrollbar-thumb,
         .nmcnative-floating-window .nmcnative-chat-history::-webkit-scrollbar-thumb,
@@ -6323,16 +6682,63 @@ function injectStyles() {
 
         /* Airy Transport Controls */
         .nmcnative-app-core .nmcnative-transport-bar {
-            display: flex;
+            display: grid;
+            grid-template-columns: 1fr auto 1fr;
             align-items: center;
-            justify-content: space-between;
-            padding: 2px 6px 0;
+            gap: 8px;
+            padding: 2px 2px 0;
+        }
+        .nmcnative-app-core .nmcnative-transport-aux {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            min-width: 0;
+        }
+        .nmcnative-app-core .nmcnative-transport-aux.is-left {
+            justify-self: start;
+        }
+        .nmcnative-app-core .nmcnative-transport-aux.is-right {
+            justify-self: end;
         }
         .nmcnative-app-core .nmcnative-transport {
             display: flex;
             align-items: center;
             justify-content: center;
-            gap: 22px;
+            gap: 14px;
+        }
+        .nmcnative-app-core .nmcnative-playlist-pill {
+            appearance: none;
+            height: 32px;
+            min-height: 32px;
+            padding: 0 11px;
+            border: 1px solid var(--nmc-hairline) !important;
+            border-radius: 999px;
+            background: var(--nmc-fill) !important;
+            color: var(--nmc-ink);
+            font-family: inherit;
+            font-size: .75rem;
+            font-weight: 600;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 5px;
+            white-space: nowrap;
+            cursor: pointer;
+            transition: background .15s ease, color .15s ease, border-color .15s ease, transform .12s ease;
+        }
+        .nmcnative-app-core .nmcnative-playlist-pill i {
+            font-size: .73rem;
+        }
+        .nmcnative-app-core .nmcnative-playlist-pill:hover {
+            background: var(--nmc-fill-hover) !important;
+        }
+        .nmcnative-app-core .nmcnative-playlist-pill:active {
+            transform: scale(0.96);
+        }
+        .nmcnative-app-core .nmcnative-playlist-pill[aria-expanded="true"] {
+            background: var(--nmc-rose-soft) !important;
+            border-color: color-mix(in srgb, var(--nmc-rose) 34%, transparent) !important;
+            color: var(--nmc-rose);
         }
         .nmcnative-app-core .nmcnative-icon-button {
             appearance: none;
@@ -6397,9 +6803,9 @@ function injectStyles() {
         }
         .nmcnative-app-core .nmcnative-mini-toggle {
             appearance: none;
-            width: 28px;
-            height: 28px;
-            min-height: 28px;
+            width: 26px;
+            height: 26px;
+            min-height: 26px;
             padding: 0;
             border: none !important;
             border-radius: 8px;
@@ -6407,6 +6813,9 @@ function injectStyles() {
             color: var(--nmc-muted);
             font-size: .72rem;
             font-weight: 600;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
             cursor: pointer;
             transition: background .15s ease, color .15s ease;
         }
@@ -6414,6 +6823,10 @@ function injectStyles() {
         .nmcnative-app-core .nmcnative-mini-toggle[aria-pressed="true"] {
             background: var(--nmc-fill) !important;
             color: var(--nmc-ink);
+        }
+        .nmcnative-app-core #nmcnativeFloatingLyricsLockToggle[aria-pressed="true"] {
+            background: var(--nmc-rose-soft) !important;
+            color: var(--nmc-rose);
         }
         .nmcnative-app-core .nmcnative-mini-toggle.nmcnative-chip-muted {
             opacity: .42;
@@ -6423,6 +6836,146 @@ function injectStyles() {
         }
         .nmcnative-app-core .nmcnative-together-sync-wrap:has(button[hidden]) {
             display: none;
+        }
+
+        /* Quick Playlist Drawer (Right Under Transport Controls) */
+        .nmcnative-app-core .nmcnative-playlist-drawer {
+            margin: 0 0 14px;
+            padding: 10px 12px 10px;
+            border-radius: 18px;
+            background: var(--nmc-subtle);
+            border: 1px solid var(--nmc-hairline);
+            animation: nmcnative-drawer-in .18s cubic-bezier(.22, 1, .36, 1);
+        }
+        @keyframes nmcnative-drawer-in {
+            from { opacity: 0; transform: translateY(-4px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .nmcnative-app-core .nmcnative-drawer-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 10px;
+        }
+        .nmcnative-app-core .nmcnative-drawer-actions {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            flex-shrink: 0;
+        }
+        .nmcnative-app-core .nmcnative-drawer-icon-btn {
+            appearance: none;
+            width: 27px;
+            height: 27px;
+            min-height: 27px;
+            padding: 0;
+            border: none !important;
+            border-radius: 999px;
+            background: var(--nmc-fill) !important;
+            color: var(--nmc-sub);
+            font-size: .72rem;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            transition: background .15s ease, color .15s ease;
+        }
+        .nmcnative-app-core .nmcnative-drawer-icon-btn:hover:not(:disabled) {
+            background: var(--nmc-fill-hover) !important;
+            color: var(--nmc-ink);
+        }
+        .nmcnative-app-core .nmcnative-back-link {
+            appearance: none;
+            min-height: 26px;
+            padding: 2px 8px 2px 6px;
+            border: none !important;
+            border-radius: 8px;
+            background: transparent !important;
+            color: var(--nmc-ink);
+            font-family: inherit;
+            font-size: .78rem;
+            font-weight: 600;
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            min-width: 0;
+            cursor: pointer;
+            transition: background .15s ease, color .15s ease;
+        }
+        .nmcnative-app-core .nmcnative-back-link i {
+            font-size: .68rem;
+            color: var(--nmc-rose);
+            flex-shrink: 0;
+        }
+        .nmcnative-app-core .nmcnative-back-link:hover {
+            background: var(--nmc-fill) !important;
+        }
+        .nmcnative-app-core .nmcnative-playlist-vlist {
+            max-height: 244px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            margin: 0 -4px;
+            padding: 0 4px;
+        }
+        .nmcnative-app-core .nmcnative-playlist-vlist .nmcnative-playlist-choice {
+            flex: none;
+            width: 100%;
+            min-height: 52px;
+            padding: 6px 8px;
+            border-radius: 12px;
+            display: grid;
+            grid-template-columns: 40px minmax(0, 1fr) auto;
+            align-items: center;
+            gap: 10px;
+            transition: background .15s ease;
+        }
+        .nmcnative-app-core .nmcnative-playlist-vlist .nmcnative-playlist-choice:hover {
+            background: var(--nmc-fill) !important;
+        }
+        .nmcnative-app-core .nmcnative-playlist-vlist .nmcnative-playlist-choice.selected {
+            background: var(--nmc-rose-soft) !important;
+        }
+        .nmcnative-app-core .nmcnative-playlist-vlist .nmcnative-playlist-mark {
+            width: 40px;
+            height: 40px;
+            border-radius: 10px;
+            font-size: .95rem;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, .12);
+            transform: none !important;
+        }
+        .nmcnative-app-core .nmcnative-playlist-vlist .nmcnative-playlist-name {
+            font-size: .83rem;
+        }
+        .nmcnative-app-core .nmcnative-playlist-vlist .nmcnative-playlist-choice.selected .nmcnative-playlist-name {
+            color: var(--nmc-rose);
+        }
+        .nmcnative-app-core .nmcnative-playlist-vlist .nmcnative-playlist-choice.selected .nmcnative-playlist-meta {
+            color: var(--nmc-rose);
+            opacity: .88;
+        }
+        .nmcnative-app-core .nmcnative-playlist-peek {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            height: 26px;
+            padding: 0 9px;
+            border-radius: 999px;
+            background: var(--nmc-fill);
+            color: var(--nmc-sub);
+            font-size: .7rem;
+            font-weight: 500;
+            white-space: nowrap;
+            transition: background .15s ease, color .15s ease;
+        }
+        .nmcnative-app-core .nmcnative-playlist-peek i {
+            font-size: .64rem;
+        }
+        .nmcnative-app-core .nmcnative-playlist-peek:hover {
+            background: var(--nmc-elevated);
+            color: var(--nmc-ink);
         }
 
         /* Editorial Synced Lyrics */
@@ -7409,6 +7962,12 @@ function injectStyles() {
             justify-content: space-between;
             gap: 8px;
         }
+        .nmcnative-app-core .nmcnative-fl-head-actions {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            flex-shrink: 0;
+        }
         .nmcnative-app-core .nmcnative-fl-preview-stage {
             position: relative;
             padding: 14px 12px;
@@ -7632,11 +8191,78 @@ function injectStyles() {
             color: var(--nmc-fl-color, #1d1d1f);
             font-family: var(--nmc-fl-font, -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Microsoft YaHei", sans-serif);
             text-align: var(--nmc-fl-align, center);
+            cursor: grab;
+            user-select: none;
+            -webkit-user-select: none;
+            touch-action: none;
             transition: background .2s ease, border-color .2s ease, color .2s ease, box-shadow .2s ease;
+        }
+        .nmcnative-floating-lyrics.nmcnative-float-dragging,
+        .nmcnative-floating-lyrics.nmcnative-float-dragging .nmcnative-float-bar {
+            cursor: grabbing;
         }
         .nmcnative-floating-lyrics.nmcnative-float-placed {
             transform: none;
             bottom: auto;
+        }
+        .nmcnative-floating-lyrics.nmcnative-float-locked {
+            cursor: default;
+            pointer-events: none;
+            touch-action: auto;
+        }
+        .nmcnative-floating-lyrics.nmcnative-float-locked .nmcnative-float-bar {
+            display: none !important;
+        }
+        .nmcnative-floating-lyrics .nmcnative-float-unlock-wrap {
+            display: none;
+            position: absolute;
+            top: 6px;
+            right: 8px;
+            z-index: 2;
+            pointer-events: none;
+        }
+        .nmcnative-floating-lyrics.nmcnative-float-locked .nmcnative-float-unlock-wrap {
+            display: block;
+        }
+        .nmcnative-floating-lyrics .nmcnative-float-unlock-btn {
+            appearance: none;
+            height: 24px;
+            padding: 0 9px;
+            border-radius: 999px;
+            border: 1px solid rgba(255, 255, 255, .18);
+            background: rgba(24, 24, 30, .78);
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
+            box-shadow: 0 6px 16px rgba(0, 0, 0, .24);
+            color: #f5f5f7;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+            font-size: .68rem;
+            font-weight: 600;
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            cursor: pointer;
+            opacity: 0;
+            pointer-events: none;
+            transform: translateY(-2px);
+            transition: opacity .16s ease, transform .16s ease, background .15s ease;
+        }
+        .nmcnative-floating-lyrics.nmcnative-float-locked.nmcnative-float-peek-unlock .nmcnative-float-unlock-btn {
+            opacity: 1;
+            pointer-events: auto;
+            transform: translateY(0);
+        }
+        .nmcnative-floating-lyrics .nmcnative-float-unlock-btn:hover {
+            background: rgba(250, 35, 59, .88);
+            border-color: rgba(255, 255, 255, .28);
+            color: #ffffff;
+        }
+        @media (hover: none) {
+            .nmcnative-floating-lyrics.nmcnative-float-locked .nmcnative-float-unlock-btn {
+                opacity: .55;
+                pointer-events: auto;
+                transform: none;
+            }
         }
         .nmcnative-floating-lyrics .nmcnative-float-bar {
             display: flex;
@@ -7827,7 +8453,7 @@ function panelHtml() {
                                 </div>
                                 <div class="nmcnative-hero-copy">
                                     <p id="nmcnativePlayerSong" class="nmcnative-song-title">未在播放</p>
-                                    <p id="nmcnativePlayerArtist" class="nmcnative-song-artist">轻点下方歌单或搜索曲目开始播放</p>
+                                    <p id="nmcnativePlayerArtist" class="nmcnative-song-artist">轻点播放键旁「歌单」选择歌单即可自动播放</p>
                                 </div>
                                 <div class="nmcnative-seek-row">
                                     <input id="nmcnativePlayerSeek" type="range" min="0" max="0" step="0.1" value="0" aria-label="播放进度">
@@ -7837,69 +8463,89 @@ function panelHtml() {
                                     </div>
                                 </div>
                                 <div class="nmcnative-transport-bar">
-                                    <button id="nmcnativeLyricTranslationToggle" class="nmcnative-mini-toggle" type="button" aria-pressed="true" title="显示外语歌词翻译">译</button>
+                                    <div class="nmcnative-transport-aux is-left">
+                                        <button id="nmcnativeLyricTranslationToggle" class="nmcnative-mini-toggle" type="button" aria-pressed="true" title="显示外语歌词翻译">译</button>
+                                        <button id="nmcnativeFloatingLyricsToggle" class="nmcnative-mini-toggle" type="button" aria-pressed="false" title="在聊天界面显示悬浮歌词">词</button>
+                                        <button id="nmcnativeFloatingLyricsLockToggle" class="nmcnative-mini-toggle" type="button" aria-pressed="false" title="锁定悬浮歌词位置" hidden><i class="fa-solid fa-lock-open" aria-hidden="true"></i></button>
+                                    </div>
                                     <div class="nmcnative-transport">
                                         <button id="nmcnativePlayerPrevious" class="nmcnative-icon-button" type="button" title="上一首" aria-label="上一首"><i class="fa-solid fa-backward-step" aria-hidden="true"></i></button>
                                         <button id="nmcnativePlayerToggle" class="nmcnative-play-button" type="button" title="播放" aria-label="播放" disabled><i class="fa-solid fa-play" aria-hidden="true"></i></button>
                                         <button id="nmcnativePlayerNext" class="nmcnative-icon-button" type="button" title="下一首" aria-label="下一首"><i class="fa-solid fa-forward-step" aria-hidden="true"></i></button>
                                     </div>
-                                    <button id="nmcnativeFloatingLyricsToggle" class="nmcnative-mini-toggle" type="button" aria-pressed="false" title="在聊天界面显示悬浮歌词">词</button>
+                                    <div class="nmcnative-transport-aux is-right">
+                                        <button id="nmcnativePlaylistDrawerToggle" class="nmcnative-playlist-pill" type="button" aria-expanded="false" aria-controls="nmcnativePlaylistDrawer" title="展开歌单栏">
+                                            <i class="fa-solid fa-list-ul" aria-hidden="true"></i>
+                                            <span>歌单</span>
+                                        </button>
+                                    </div>
                                 </div>
                                 <div class="nmcnative-together-sync-wrap">
                                     <button id="nmcnativePlayTogetherSong" class="nmcnative-pill-ghost" type="button" hidden>同步播放房间曲目</button>
                                 </div>
                             </div>
 
-                            <div id="nmcnativePlayerLyrics" class="nmcnative-lyrics" hidden>
-                                <p class="nmcnative-lyrics-empty">暂无歌词</p>
-                            </div>
-
-                            <div class="nmcnative-library-bar">
-                                <h4 class="nmcnative-shelf-title">资料库</h4>
-                                <div class="nmcnative-source-switch" role="tablist" aria-label="点歌方式">
-                                    <button id="nmcnativeSourcePlaylist" class="nmcnative-source-button active" type="button" data-nmcnative-player-source="playlist" aria-selected="true">歌单</button>
-                                    <button id="nmcnativeSourceSearch" class="nmcnative-source-button" type="button" data-nmcnative-player-source="search" aria-selected="false">搜索</button>
-                                </div>
-                            </div>
-
-                            <div data-nmcnative-player-source-panel="playlist" data-active="true">
-                                <span id="nmcnativePlayerPlaylistSummary" class="nmcnative-sr-meta" hidden></span>
-                                <div id="nmcnativePlayerPlaylistSearchField" class="nmcnative-compact-search" hidden>
-                                    <input id="nmcnativePlayerPlaylistSearch" type="search" placeholder="筛选歌单..." aria-label="筛选歌单">
-                                </div>
-                                <div id="nmcnativePlayerPlaylistList" class="nmcnative-playlist-shelf" role="listbox" aria-label="账号歌单">
-                                    <p class="nmcnative-list-empty">登录后显示歌单</p>
-                                </div>
-                                <select id="nmcnativePlayerPlaylist" hidden aria-hidden="true">
-                                    <option value="">— 刷新歌单后选择 —</option>
-                                </select>
-
-                                <div class="nmcnative-tracklist-head">
-                                    <span id="nmcnativePlayerTrackSummary" class="nmcnative-tracklist-title">曲目</span>
-                                    <div id="nmcnativePlayerTrackSearchField" class="nmcnative-inline-filter" hidden>
-                                        <input id="nmcnativePlayerTrackSearch" type="search" placeholder="搜索歌单内曲目" aria-label="筛选歌曲">
+                            <div id="nmcnativePlaylistDrawer" class="nmcnative-playlist-drawer" hidden>
+                                <div class="nmcnative-drawer-head">
+                                    <div class="nmcnative-source-switch" role="tablist" aria-label="歌单与点歌">
+                                        <button id="nmcnativeSourcePlaylist" class="nmcnative-source-button active" type="button" data-nmcnative-player-source="playlist" aria-selected="true">歌单</button>
+                                        <button id="nmcnativeSourceTracks" class="nmcnative-source-button" type="button" data-nmcnative-player-source="tracks" aria-selected="false">曲目</button>
+                                        <button id="nmcnativeSourceSearch" class="nmcnative-source-button" type="button" data-nmcnative-player-source="search" aria-selected="false">搜歌</button>
+                                    </div>
+                                    <div class="nmcnative-drawer-actions">
+                                        <button id="nmcnativeRefreshPlayerPlaylists" class="nmcnative-drawer-icon-btn" type="button" title="刷新歌单列表" aria-label="刷新歌单列表"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i></button>
+                                        <button id="nmcnativeClosePlaylistDrawer" class="nmcnative-drawer-icon-btn" type="button" title="收起歌单栏" aria-label="收起歌单栏"><i class="fa-solid fa-chevron-up" aria-hidden="true"></i></button>
                                     </div>
                                 </div>
-                                <div id="nmcnativePlayerTrackList" class="nmcnative-track-list" role="listbox" aria-label="歌单歌曲">
-                                    <p class="nmcnative-list-empty">选择上方歌单查看曲目</p>
+
+                                <div data-nmcnative-player-source-panel="playlist" data-active="true">
+                                    <span id="nmcnativePlayerPlaylistSummary" class="nmcnative-sr-meta" hidden></span>
+                                    <div id="nmcnativePlayerPlaylistSearchField" class="nmcnative-compact-search" hidden>
+                                        <input id="nmcnativePlayerPlaylistSearch" type="search" placeholder="筛选歌单..." aria-label="筛选歌单">
+                                    </div>
+                                    <div id="nmcnativePlayerPlaylistList" class="nmcnative-playlist-vlist" role="listbox" aria-label="账号歌单">
+                                        <p class="nmcnative-list-empty">登录后显示歌单</p>
+                                    </div>
+                                    <select id="nmcnativePlayerPlaylist" hidden aria-hidden="true">
+                                        <option value="">— 刷新歌单后选择 —</option>
+                                    </select>
                                 </div>
-                                <select id="nmcnativePlayerPlaylistTrack" hidden aria-hidden="true">
-                                    <option value="">— 先读取歌单 —</option>
-                                </select>
+
+                                <div data-nmcnative-player-source-panel="tracks" data-active="false">
+                                    <div class="nmcnative-tracklist-head">
+                                        <button id="nmcnativeBackToPlaylists" class="nmcnative-back-link" type="button" title="返回全部歌单">
+                                            <i class="fa-solid fa-chevron-left" aria-hidden="true"></i>
+                                            <span id="nmcnativePlayerTrackSummary" class="nmcnative-tracklist-title">全部歌单</span>
+                                        </button>
+                                        <div id="nmcnativePlayerTrackSearchField" class="nmcnative-inline-filter" hidden>
+                                            <input id="nmcnativePlayerTrackSearch" type="search" placeholder="搜索歌单内曲目" aria-label="筛选歌曲">
+                                        </div>
+                                    </div>
+                                    <div id="nmcnativePlayerTrackList" class="nmcnative-track-list" role="listbox" aria-label="歌单歌曲">
+                                        <p class="nmcnative-list-empty">先在「歌单」中选择一个歌单</p>
+                                    </div>
+                                    <select id="nmcnativePlayerPlaylistTrack" hidden aria-hidden="true">
+                                        <option value="">— 先读取歌单 —</option>
+                                    </select>
+                                </div>
+
+                                <div data-nmcnative-player-source-panel="search" data-active="false">
+                                    <div class="nmcnative-search-bar">
+                                        <i class="fa-solid fa-magnifying-glass nmcnative-search-icon" aria-hidden="true"></i>
+                                        <input id="nmcnativePlayerSearchInput" type="search" placeholder="搜索歌曲、歌手或专辑" aria-label="搜索歌曲关键词">
+                                        <button id="nmcnativePlayerSearch" class="nmcnative-search-submit" type="button">搜索</button>
+                                    </div>
+                                    <select id="nmcnativePlayerSearchResults" hidden aria-hidden="true">
+                                        <option value="">— 先搜索歌曲 —</option>
+                                    </select>
+                                    <div id="nmcnativePlayerSearchList" class="nmcnative-track-list" role="listbox" aria-label="搜索结果">
+                                        <p class="nmcnative-list-empty">输入关键词搜索曲库</p>
+                                    </div>
+                                </div>
                             </div>
 
-                            <div data-nmcnative-player-source-panel="search" data-active="false">
-                                <div class="nmcnative-search-bar">
-                                    <i class="fa-solid fa-magnifying-glass nmcnative-search-icon" aria-hidden="true"></i>
-                                    <input id="nmcnativePlayerSearchInput" type="search" placeholder="搜索歌曲、歌手或专辑" aria-label="搜索歌曲关键词">
-                                    <button id="nmcnativePlayerSearch" class="nmcnative-search-submit" type="button">搜索</button>
-                                </div>
-                                <select id="nmcnativePlayerSearchResults" hidden aria-hidden="true">
-                                    <option value="">— 先搜索歌曲 —</option>
-                                </select>
-                                <div id="nmcnativePlayerSearchList" class="nmcnative-track-list" role="listbox" aria-label="搜索结果">
-                                    <p class="nmcnative-list-empty">输入关键词搜索曲库</p>
-                                </div>
+                            <div id="nmcnativePlayerLyrics" class="nmcnative-lyrics" hidden>
+                                <p class="nmcnative-lyrics-empty">暂无歌词</p>
                             </div>
 
                             <div class="nmcnative-sheet-group">
@@ -7911,8 +8557,15 @@ function panelHtml() {
                                                 <input id="nmcnativeFloatingLyricsQuick" type="checkbox">
                                                 <span>显示聊天页悬浮歌词</span>
                                             </label>
-                                            <button id="nmcnativeFlReset" class="nmcnative-btn-mini" type="button">恢复默认</button>
+                                            <div class="nmcnative-fl-head-actions">
+                                                <button id="nmcnativeFlResetPos" class="nmcnative-btn-mini" type="button" title="将悬浮歌词恢复到底部居中位置">归位居中</button>
+                                                <button id="nmcnativeFlReset" class="nmcnative-btn-mini" type="button">恢复默认</button>
+                                            </div>
                                         </div>
+                                        <label class="nmcnative-toggle">
+                                            <input id="nmcnativeFloatingLyricsLock" type="checkbox">
+                                            <span>锁定歌词位置（锁定后不可挪动，鼠标点击穿透底板）</span>
+                                        </label>
 
                                         <div class="nmcnative-fl-preview-stage" aria-label="悬浮歌词实时预览">
                                             <div id="nmcnativeLyricsStylePreview" class="nmcnative-fl-preview-card">
@@ -8869,6 +9522,10 @@ function cleanupExternalEntries() {
         state.qrObserver.disconnect();
         state.qrObserver = null;
     }
+    if (state.floatingLyricsPointerHandler) {
+        window.removeEventListener('pointermove', state.floatingLyricsPointerHandler);
+        state.floatingLyricsPointerHandler = null;
+    }
     element('nmcnativeQrEntryBtn')?.remove();
     element('nmcnativeQrFallbackBar')?.remove();
     element('nmcnativeWandMenuItem')?.remove();
@@ -8989,11 +9646,29 @@ function bindEvents() {
         button.addEventListener('click', () => {
             const source = button.dataset.nmcnativePlayerSource;
             activatePlayerSource(source);
-            if (source === 'playlist'
+            if ((source === 'playlist' || source === 'tracks')
                 && element('nmcnativePlayerPlaylist')?.value
                 && state.playerPlaylistTracks.length === 0) {
-                void withBusy('正在读取歌单歌曲...', loadPlayerPlaylistTracks);
+                void withBusy('正在读取歌单歌曲...', () => loadPlayerPlaylistTracks({ autoplay: false }));
             }
+            if (source === 'search') {
+                element('nmcnativePlayerSearchInput')?.focus();
+            }
+        });
+    });
+    element('nmcnativePlaylistDrawerToggle')?.addEventListener('click', () => {
+        togglePlaylistDrawer();
+    });
+    element('nmcnativeClosePlaylistDrawer')?.addEventListener('click', () => {
+        setPlaylistDrawerOpen(false);
+    });
+    element('nmcnativeBackToPlaylists')?.addEventListener('click', () => {
+        activatePlayerSource('playlist');
+    });
+    element('nmcnativeRefreshPlayerPlaylists')?.addEventListener('click', () => {
+        void withBusy('正在刷新歌单...', async () => {
+            await refreshPlayerPlaylists();
+            setMessage(`已刷新 ${state.playerPlaylists.length} 个歌单。`, 'success');
         });
     });
     element('nmcnativeTogetherMode').addEventListener('change', event => {
@@ -9125,12 +9800,27 @@ function bindEvents() {
     });
     element('nmcnativePlayerPlaylist').addEventListener('change', () => {
         if (element('nmcnativePlayerPlaylist')?.value) {
-            void withBusy('正在读取歌单歌曲...', loadPlayerPlaylistTracks);
+            void withBusy('正在播放所选歌单...', () => loadPlayerPlaylistTracks({ autoplay: true }));
         }
     });
     element('nmcnativePlayerToggle').addEventListener('click', () => {
         const audio = element('nmcnativePlayerAudio');
-        if (!audio?.src) {
+        if (!audio) {
+            return;
+        }
+        if (!audio.src) {
+            if (state.playerPlaylistTracks.length) {
+                const firstTrack = state.playerPlaylistTracks[0];
+                state.playerSelectionSource = 'playlist';
+                void loadPlayerSong(firstTrack, {
+                    autoplay: true,
+                    queue: state.playerPlaylistTracks,
+                }).catch(error => setMessage(error?.message || '播放失败', 'error'));
+            } else if (element('nmcnativePlayerPlaylist')?.value) {
+                void withBusy('正在读取歌单并播放...', () => loadPlayerPlaylistTracks({ autoplay: true }));
+            } else {
+                setPlaylistDrawerOpen(true, { source: 'playlist' });
+            }
             return;
         }
         if (audio.paused) {
@@ -9166,10 +9856,14 @@ function bindEvents() {
         void withBusy('正在读取一起听歌曲...', playCurrentTogetherSong);
     });
     element('nmcnativePlayerPrevious').addEventListener('click', () => {
-        void withBusy('正在切换上一首...', playPreviousPlayerSong);
+        void playPreviousPlayerSong().catch(error => {
+            setMessage(error?.message || '切换上一首失败', 'error');
+        });
     });
     element('nmcnativePlayerNext').addEventListener('click', () => {
-        void withBusy(`${activeCharacterName()} 正在选择下一首...`, () => playNextPlayerSong());
+        void playNextPlayerSong().catch(error => {
+            setMessage(error?.message || '切换下一首失败', 'error');
+        });
     });
     element('nmcnativeContinuousPlayback').addEventListener('change', event => {
         extension_settings[EXTENSION_KEY].continuousPlayback = event.target.checked;
@@ -9180,6 +9874,9 @@ function bindEvents() {
     });
     element('nmcnativeFloatingLyricsToggle').addEventListener('click', () => {
         setFloatingLyrics(!floatingLyricsEnabled());
+    });
+    element('nmcnativeFloatingLyricsLockToggle')?.addEventListener('click', () => {
+        setFloatingLyricsLocked(!floatingLyricsLocked(), { notify: true });
     });
     element('nmcnativeLyricTranslation').addEventListener('change', event => {
         setLyricTranslation(event.target.checked);
@@ -9222,10 +9919,12 @@ function bindEvents() {
     element('nmcnativePlayerAudio').addEventListener('durationchange', renderPlayerProgress);
     element('nmcnativePlayerAudio').addEventListener('play', () => {
         renderPlayerProgress();
+        renderPlayerPlaylistChoices();
         renderFloatingLyrics();
     });
     element('nmcnativePlayerAudio').addEventListener('pause', () => {
         renderPlayerProgress();
+        renderPlayerPlaylistChoices();
         renderFloatingLyrics();
     });
     element('nmcnativePlayerAudio').addEventListener('ended', () => {
@@ -9234,8 +9933,10 @@ function bindEvents() {
         });
     });
     element('nmcnativePlayerAudio').addEventListener('error', () => {
-        if (element('nmcnativePlayerAudio')?.src) {
-            setMessage('音频加载失败。歌曲可能需要会员、已下架或当前账号无权播放。', 'error');
+        const audio = element('nmcnativePlayerAudio');
+        if (audio?.src && audio.dataset.songId) {
+            const token = Number(audio.dataset.loadToken) || state.playerLoadToken;
+            void reportAudioLoadFailure(audio.dataset.songId, state.playerSong?.name || '', token);
         }
     });
     element('nmcnativeGenerateTogetherReply').addEventListener('click', () => {
@@ -9484,6 +10185,7 @@ async function initializePanel() {
     renderFloatingLyrics();
     activateTab(extension_settings[EXTENSION_KEY].activeTab, { persist: false });
     activatePlayerSource(extension_settings[EXTENSION_KEY].playerSource, { persist: false });
+    setPlaylistDrawerOpen(extension_settings[EXTENSION_KEY].playlistDrawerOpen, { persist: false });
     bindEvents();
     syncConversationTools();
     resetPlaylistControls();

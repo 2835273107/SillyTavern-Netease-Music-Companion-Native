@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.1
+
+- **Fixed Playback `-460` Risk-Control & Consecutive Song Switching**: Prioritized `weapi` / `api` playback URL resolution before `eapi`, bypassed `NeteaseCloudMusicApi`'s `POST` `apicache` (which ignored `req.body` and replayed the first song's audio URL, lyrics, and playlist tracks for 2 minutes), enforced strict `entry.id === expectedSongId` validation, disabled browser caching on `/song-audio/:songId`, and removed global `withBusy` lockouts from track/transport clicks so switching songs and clicking Next respond immediately.
+- **Quick Playlist Drawer & Auto-Play**: Added a `[☰ 歌单]` button right next to the Play button to toggle a compact vertical playlist drawer in place, and enabled immediate auto-play of the first track whenever a playlist is selected.
+- **Draggable & Click-Through Lockable Desktop Lyrics**: Enabled full-card dragging anywhere on the floating lyrics panel when unlocked, and added one-click position locking (`🔒 锁定`) that makes the entire lyrics overlay immovable and click-through (`pointer-events: none`) with a hover-proximity `🔒 已锁定 · 解锁` pill, a transport bar quick-lock toggle, and a settings lock checkbox + reset-to-center button.
+
 ## 2.0.0
 
 Major 2.0 milestone release consolidating the full UI overhaul, multi-entry floating experience, floating lyrics customizer, rewritten prompt engine, and end-to-end security & concurrency hardening:

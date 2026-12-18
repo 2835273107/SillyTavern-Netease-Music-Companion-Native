@@ -1,6 +1,6 @@
 # SillyTavern Netease Music Companion Native
 
-![version](https://img.shields.io/badge/version-2.0.0-e60026)
+![version](https://img.shields.io/badge/version-2.0.1-e60026)
 ![SillyTavern](https://img.shields.io/badge/SillyTavern-1.19%2B-7c4dff)
 ![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933)
 ![license](https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue)
