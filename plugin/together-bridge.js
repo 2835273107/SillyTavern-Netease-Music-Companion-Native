@@ -239,6 +239,16 @@ export class TogetherBridge {
             };
             this.service = service;
 
+            let spawnFailed = false;
+            // Without an 'error' listener a missing/wrong pythonPath (ENOENT)
+            // becomes an uncaught exception and takes down SillyTavern.
+            child.once('error', error => {
+                spawnFailed = true;
+                service.lastError = safeErrorText(`无法启动 Python (${String(pythonPath || 'python')}): ${error?.message || error}`);
+                if (this.service === service) {
+                    this.service = null;
+                }
+            });
             child.stdout.on('data', () => {});
             child.stderr.on('data', chunk => {
                 service.lastError = safeErrorText(chunk);
@@ -252,6 +262,10 @@ export class TogetherBridge {
             lastError = '';
             const deadline = Date.now() + HEALTH_TIMEOUT_MS;
             while (Date.now() < deadline) {
+                if (spawnFailed) {
+                    lastError = service.lastError;
+                    break;
+                }
                 if (child.exitCode !== null) {
                     lastError = service.lastError || `Native service exited with code ${child.exitCode}`;
                     break;

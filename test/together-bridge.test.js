@@ -6,6 +6,7 @@ import {
     normalizeRemoteUrl,
     safeErrorText,
 } from '../plugin/together-bridge.js';
+import { normalizeApiBase } from '../plugin/index.js';
 
 test('accepts private LAN, CGNAT, Tailscale and IPv6 hosts', () => {
     for (const host of [
@@ -62,4 +63,14 @@ test('requires HTTPS for public bridge hosts', () => {
 test('removes secret-looking values from bridge errors', () => {
     const message = safeErrorText('MUSIC_U=secret; __csrf=token\nrequest failed');
     assert.equal(message, '[redacted]; [redacted] request failed');
+});
+
+test('requires HTTPS for public NeteaseCloudMusicApi base URLs', () => {
+    assert.equal(normalizeApiBase('http://127.0.0.1:3000/'), 'http://127.0.0.1:3000');
+    assert.equal(normalizeApiBase('http://192.168.1.10:3000/'), 'http://192.168.1.10:3000');
+    assert.equal(normalizeApiBase('https://netease-api.example.com/'), 'https://netease-api.example.com');
+    assert.throws(
+        () => normalizeApiBase('http://netease-api.example.com:3000'),
+        /HTTPS/,
+    );
 });

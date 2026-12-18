@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import base64
 import hmac
+import ipaddress
 import json
 import os
 import platform
+import re
 import socket
 import struct
 import subprocess
@@ -59,13 +61,9 @@ def _json_response(payload: Any) -> bytes:
 
 def _redact(value: Any) -> str:
     text = str(value or "")
-    for marker in ("MUSIC_U=", "__csrf="):
-        while marker in text:
-            start = text.index(marker)
-            end = text.find(";", start)
-            if end < 0:
-                end = len(text)
-            text = text[:start] + marker + "[redacted]" + text[end:]
+    # The previous `while marker in text` loop never terminated because the
+    # marker stays in the replaced text. A single regex pass is enough.
+    text = re.sub(r"(MUSIC_U|__csrf)=[^;\s]*", r"\1=[redacted]", text, flags=re.IGNORECASE)
     return text[:600]
 
 
@@ -109,19 +107,48 @@ def _api_request(
         raise ServiceError("NetEase API request failed: " + _redact(exc)) from exc
 
 
+def _is_private_host(hostname: str | None) -> bool:
+    host = (hostname or "").strip().lower().strip("[]")
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".local"):
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if addr.is_loopback or addr.is_private or addr.is_link_local:
+        return True
+    # Tailscale / RFC 6598 CGNAT 100.64.0.0/10
+    return isinstance(addr, ipaddress.IPv4Address) and addr in ipaddress.ip_network("100.64.0.0/10")
+
+
+def _validated_api_base() -> str:
+    parsed = urllib.parse.urlparse(API_BASE)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ServiceError("NETEASE_NATIVE_SERVICE_API_BASE is not a valid HTTP(S) URL")
+    if parsed.scheme == "http" and not _is_private_host(parsed.hostname):
+        raise ServiceError("Public NETEASE_NATIVE_SERVICE_API_BASE must use HTTPS")
+    return f"{parsed.scheme}://{parsed.netloc}{parsed.path}".rstrip("/")
+
+
 def _local_api_request(path: str, payload: dict[str, Any]) -> dict[str, Any]:
+    api_base = _validated_api_base()
     body = json.dumps(
         {**payload, "cookie": COOKIE},
         ensure_ascii=False,
         separators=(",", ":"),
     ).encode("utf-8")
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    if COOKIE:
+        headers["Cookie"] = COOKIE
     request = urllib.request.Request(
-        API_BASE + path,
+        api_base + path,
         data=body,
-        headers={
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-        },
+        headers=headers,
         method="POST",
     )
     try:
@@ -259,7 +286,6 @@ def _start_debug_client() -> None:
         raise ServiceError("The existing NetEase client did not close")
     args = [
         f"--remote-debugging-port={CDP_PORT}",
-        "--remote-allow-origins=*",
     ]
     try:
         if sys.platform == "win32":

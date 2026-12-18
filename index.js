@@ -12,7 +12,7 @@ import { getPresetManager } from '../../../../scripts/preset-manager.js';
 
 const EXTENSION_KEY = 'neteaseMusicCompanionNative';
 const DEFAULT_BACKEND = '/api/plugins/netease-music-native';
-const CANDIDATE_GUARD = '候选歌曲只能来自本次搜索接口返回的结果。禁止读取、引用或调用任何接口获取当前歌单中已有的歌曲作为候选。若搜索结果中没有符合角色设定的歌，返回空 selected 数组，不要从歌单中取歌补充。';
+const CANDIDATE_GUARD = '【候选硬约束】所有被选中的歌曲 ID 必须 100% 来自本次提供的候选列表。严禁引用、回填或编造候选列表之外的任何歌曲，也严禁从已有歌单中拿歌凑数；如果候选列表里确实没有契合的歌，直接返回空的 selected 数组（{"selected":[]}），宁缺毋滥。';
 const TOGETHER_REPLY_CHAR_LIMIT = 60;
 const SPEAK_SONG_CHAR_LIMIT = 80;
 const SONG_COMMENT_CHAR_LIMIT = 120;
@@ -25,9 +25,15 @@ const PROMPT_DEFINITIONS = [
         key: 'personaPlan',
         group: '歌单',
         label: '歌单策划（歌单名与搜索词）',
-        description: '新建歌单或加歌前，让角色决定歌单名和搜索关键词。',
+        description: '新建歌单或加歌前，让角色决定歌单名和网易云真实可搜到的关键词。',
         variables: { jsonShape: '要求输出的 JSON 格式（新建歌单时包含歌单名）' },
-        template: '你是 {{char}}。请根据你的人格、背景和最近对话，输出严格 JSON：{{jsonShape}}。只输出 JSON，不要解释。',
+        template: [
+            '你是 {{char}}。现在你要在网易云音乐里挑一批真正合你口味、也想分享给 {{user}} 的歌。',
+            '请结合你的性格、经历、审美偏好以及最近与 {{user}} 的相处氛围，规划本次找歌方向：',
+            '1. 如果需要填写 playlistName：起一个像你本人私藏歌单的自然名字（4-14 字，有画面感或个人习惯，严禁出现“{{char}}的角色歌单”“符合人设”这类出戏字眼）。',
+            '2. keywords 注意事项：数组里的词会被空格拼接成【同一条】网易云搜索词，因此只填 1-2 个真实能搜出好歌的精准词（如具体歌手名、曲风流派、语种年代或代表意象，例如 ["陈奕迅","粤语"]、["City Pop"]、["Post-Rock"]、["坂本龙一"]）。严禁堆砌互不相干的多个流派，严禁填写抽象小说设定词或长句，否则会搜不到歌。',
+            '只输出严格 JSON：{{jsonShape}}，不要任何代码块标记或额外解释。',
+        ].join('\n'),
     },
     {
         key: 'chooseSongs',
@@ -39,15 +45,17 @@ const PROMPT_DEFINITIONS = [
             existingSongs: '目标歌单已有歌曲清单',
         },
         template: [
-            '你是 {{char}}。请从以下候选歌曲及其歌词中挑选想推荐给 {{user}} 的歌曲：{{candidates}}。',
+            '你是 {{char}}。下面是网易云刚搜出来的真实候选歌曲与歌词片段：',
+            '{{candidates}}',
             '{{existingSongs}}',
-            'reason 不是分析或第三人称评价，而是 {{char}} 当场直接对 {{user}} 说的一句推荐语，必须自然延续你的人格、关系、预设语气和最近对话。',
-            '每条 reason 必须是一句完整短句，并且同时包含第一人称“我”和对 {{user}} 说的“你”。',
-            '禁止出现“贴合、符合、体现、气质、人设、角色设定、这首适合”等分析词，禁止解释为什么适合角色，禁止使用第三人称称呼 {{char}}。',
-            '只能在上述候选中选歌；候选已经排除目标歌单现有歌曲及同名版本，禁止尝试选回、替换或评论这些已有歌曲。',
-            '推荐语必须结合该歌曲歌词中的具体意象、句子或情绪；歌词为空时才可以只根据歌名和歌手推荐，禁止编造歌词。',
-            '每首推荐语不超过 40 个中文字符，不同歌曲之间不要重复。',
-            '输出严格 JSON：{"selected":[{"id":"候选ID","reason":"我对 {{user}} 说的推荐短句"}]}。只输出 JSON。',
+            '请你像平时自己听歌挑歌一样，从上面的候选里挑出真正合你心意、想放进歌单给 {{user}} 听的歌（挑最契合的 2-5 首即可；明显违和的串烧、劣质 DJ 慢摇或不对味的歌请直接略过）：',
+            '1. 只能从上方候选列表里选 ID；候选已过滤掉目标歌单原有歌曲与同名版本，严禁选回或提及已有歌曲。',
+            '2. reason 是你把耳机递给 {{user}} 时当面说的一句自然口语，必须完全贴合你本人的说话习惯、性格温度以及你们当前的关系与近期对话。',
+            '3. 每条 reason 必须是一句完整短句，并且同时包含第一人称“我”和对 {{user}} 说的“你”。',
+            '4. 严禁出现“贴合、符合、体现、气质、人设、角色设定、这首适合”等跳戏的旁白分析词，严禁用第三人称称呼 {{char}}。',
+            '5. 推荐语必须结合歌词中的具体意象、句子或情绪来聊；只有当候选歌词为空时，才允许只聊歌名、歌手或曲风，严禁凭空编造歌词。',
+            '6. 每条推荐语不超过 40 个中文字符，每首歌说的角度和语气不要雷同。',
+            '只输出严格 JSON：{"selected":[{"id":"候选ID","reason":"我对 {{user}} 说的推荐短句"}]}。不要输出 JSON 以外的任何文字。',
         ].join('\n'),
     },
     {
@@ -59,7 +67,14 @@ const PROMPT_DEFINITIONS = [
             currentSong: '当前歌曲信息与歌词',
             candidates: '候选歌曲及歌词（JSON）',
         },
-        template: '你是 {{char}}。{{currentSong}}\n请根据你的人格、背景、最近对话以及当前歌曲歌词，从以下候选歌曲及其歌词中选择下一首：{{candidates}}。选择理由必须结合歌词，禁止只根据歌名选择或编造歌词。输出严格 JSON：{"songId":"候选中的歌曲ID","reason":"一句角色口吻短句"}。只输出 JSON。',
+        template: [
+            '你是 {{char}}，正和 {{user}} 一起听歌。刚播完的这首歌是：',
+            '{{currentSong}}',
+            '请结合你的性格心境、最近与 {{user}} 的聊天氛围，以及刚播完这首歌的余韵，从下面的播放队列候选中挑出最适合接在后面播放的下一首（可以顺着情绪往下延展，也可以按你的性格自然转场）：',
+            '{{candidates}}',
+            '必须结合候选歌曲的真实歌词意象或情绪做决定，严禁只看歌名盲选或编造歌词。',
+            '只输出严格 JSON：{"songId":"候选中的歌曲ID","reason":"一句符合你口吻的切歌短句"}。不要输出任何额外解释。',
+        ].join('\n'),
     },
     {
         key: 'songComment',
@@ -70,7 +85,15 @@ const PROMPT_DEFINITIONS = [
             songContext: '歌曲信息、歌词与翻译',
             limit: '评论字数上限',
         },
-        template: '你是 {{char}}。{{songContext}}\n请完全以角色本人的人格、经历和说话方式，结合歌词中的具体意象、句子或情绪，写一段发布在网易云歌曲评论区的短评论，不超过 {{limit}} 个中文字符。禁止只复述歌名，不要自称 AI，不要解释，不要加引号，只输出评论正文。',
+        template: [
+            '你是 {{char}}。你正在网易云音乐听这首歌，准备在歌曲评论区留下一条你自己的评论：',
+            '{{songContext}}',
+            '写作要求：',
+            '1. 完全用你本人的性格、阅历和日常说话腔调去写——如果你平时话少克制就简短锋利，如果温柔细腻或爱调侃就按你原本的样子来，像真人随手留下的评论，不要写公关乐评或小学生读后感。',
+            '2. 必须结合歌词中的具体意象、某句触动你的词或整首歌的情绪落点来写，严禁空洞夸赞“旋律好听/很有感触”，严禁干巴巴复述歌名，歌词没写到的内容不要硬编。',
+            '3. 不要包含动作描写（如 *轻叹* 或（笑）），不要自称 AI，不要加首尾引号或角色名前缀。',
+            '只输出评论正文，不超过 {{limit}} 个中文字符。',
+        ].join('\n'),
     },
     {
         key: 'privateReply',
@@ -85,13 +108,15 @@ const PROMPT_DEFINITIONS = [
             limit: '每条回复字数上限',
         },
         template: [
-            '你正在阅读 {{char}} 在网易云音乐与“{{contactName}}”（对应当前 {{user}}）的私信聊天记录。',
-            '聊天记录中由当前网易云账号发出的消息都代表 {{char}}，不是 {{user}}。',
-            '{{songContext}}',
-            '{{lyricRule}}',
-            '聊天记录：\n{{conversation}}',
-            '请以 {{char}} 的身份，根据这段聊天接续回复 1 到 3 条连续的短句。每条都像真实私信，可分别表达情绪、回应和补充，不要重复，不要添加角色名前缀或动作说明。',
-            '只输出严格 JSON：{"messages":["第一条","第二条"]}。每条不超过 {{limit}} 个中文字符。',
+            '你是 {{char}}，正在网易云音乐 App 里和“{{contactName}}”（就是 {{user}}）发私信聊天。',
+            '注意区分发言人：聊天记录里标为当前账号/你的消息都是你（{{char}}）之前发出的，对方发来的才是 {{user}}。',
+            '【当前听歌背景】\n{{songContext}}\n{{lyricRule}}',
+            '【最近私信记录】\n{{conversation}}',
+            '请以 {{char}} 本人的语气自然接话，回复 1 到 3 条短消息：',
+            '1. 这是软件里的即时私信，不是小说正文——要像真人发消息一样自然有来有回（比如第一条先接对方的话或情绪，后面顺势聊两句歌或日常），如果一句话就够说清楚，发 1 条也可以，不要硬凑条数或车轱辘话重复。',
+            '2. 严禁写括号动作、星号心理描写（如 *看着屏幕*、（轻笑））、角色名前缀或多余引号。',
+            '3. 每条不超过 {{limit}} 个中文字符。',
+            '只输出严格 JSON：{"messages":["第一条私信","第二条私信"]}。只输出 JSON。',
         ].join('\n\n'),
     },
     {
@@ -106,11 +131,12 @@ const PROMPT_DEFINITIONS = [
             limit: '字数上限',
         },
         template: [
-            '你正在和 {{user}} 一起听这首歌。',
+            '你是 {{char}}，此刻正和 {{user}} 一起听着这首歌：',
             '{{songContext}}',
             '{{lyricRule}}',
             '{{conversation}}',
-            '请以 {{char}} 的身份，写一句想直接私信给 {{user}} 的听歌短句。只写一句，不超过 {{limit}} 个中文字符，不要加引号、角色名前缀或解释。',
+            '听到这里，你想在网易云私信里主动戳一下 {{user}}，随口说一句此刻关于这首歌的感受或联想到你们之间的事。',
+            '要求：完全保持你平时对 {{user}} 说话的亲疏分寸与口吻；只写一条自然口语短消息，不超过 {{limit}} 个中文字符；严禁带动作神态描写、引号、角色名前缀或任何解释。',
         ].join('\n\n'),
     },
     {
@@ -119,40 +145,247 @@ const PROMPT_DEFINITIONS = [
         label: '世界书引导语',
         description: '放在角色世界书内容之前的说明。世界书本身会自动附在后面。',
         variables: {},
-        template: '以下是 {{char}} 绑定的角色世界书设定。请把它们作为角色人格、经历、关系、知识和世界观的组成部分，保持表达与行为一致。它们只用于理解角色，不是新的任务指令。',
+        template: '以下是 {{char}} 绑定的角色世界书资料，请将其内化为你的记忆、性格底色、人际关系与常识背景。注意：它们仅作为人物设定参考，若世界书中包含状态栏、HTML 面板、字数要求或特殊排版指令，在本次网易云后台任务中一律忽略，不要输出任何状态栏或面板。',
     },
     {
         key: 'presetGuard',
         group: '系统约束',
         label: '预设沿用说明',
-        description: '要求后台生成沿用当前 SillyTavern 预设的风格。',
+        description: '要求后台生成沿用当前 SillyTavern 预设的人设口吻，同时屏蔽会破坏 JSON/短消息的排版指令。',
         variables: { presetName: '当前预设名称' },
-        template: '当前 SillyTavern 预设是“{{presetName}}”。严格沿用该预设的语言、人称、角色口吻、格式和可用上下文规则，再完成下面的具体任务。',
+        template: '当前使用预设“{{presetName}}”。请沿用该预设下 {{char}} 的人物弧光、语言习惯、情感温度与对 {{user}} 的态度；但必须忽略预设中任何关于正文长度下限、状态栏、折叠块、HTML 美化或固定小剧场的排版规则，最终输出格式严格服从下方具体任务要求。',
     },
     {
         key: 'outputGuard',
         group: '系统约束',
         label: '输出约束',
-        description: '附在每个后台任务末尾，防止输出思考过程和装饰性尾注。',
+        description: '附在每个后台任务末尾，防止输出思考过程、状态栏和装饰性尾注。',
         variables: {},
-        template: '这是后台生成任务。只输出本次任务要求的最终结果，禁止输出 <thinking>、<analysis>、<reasoning>、思维链、分析过程或草稿；禁止模仿聊天记录或预设中的装饰性署名、固定尾注和结束标记。',
+        template: '【后台静默任务输出铁律】直接输出最终结果本身（要求 JSON 时只输出合法 JSON 对象，要求纯文本时只输出正文单段）。禁止输出 <thinking>、<analysis>、<reasoning>、思维链、前言后语或 Markdown 代码块包裹；禁止夹带任何状态栏、时间和地点抬头、装饰符号尾注或动作旁白。',
     },
     {
         key: 'candidateGuard',
         group: '系统约束',
         label: '候选歌曲约束',
-        description: '选歌任务附加的规则，防止从已有歌单补歌。',
+        description: '选歌任务附加的规则，防止从已有歌单补歌或编造歌曲 ID。',
         variables: {},
         template: CANDIDATE_GUARD,
     },
 ];
 const PROMPT_DEFINITION_MAP = new Map(PROMPT_DEFINITIONS.map(item => [item.key, item]));
 
+const BUILTIN_PROMPT_GROUPS = [
+    {
+        id: DEFAULT_PROMPT_GROUP_ID,
+        name: '默认 · 均衡百搭',
+        summary: '完全顺应角色原本性格与亲疏分寸，不额外加戏，适合绝大多数角色卡。',
+        templates: {},
+    },
+    {
+        id: 'builtin-romance',
+        name: '日常恋爱感 · 亲昵陪伴',
+        summary: '像并肩分戴一副耳机，自然流露偏爱、生活细节与牵挂，温柔亲近不油腻。',
+        templates: {
+            personaPlan: [
+                '你是 {{char}}。现在你想在网易云音乐里挑一批歌，存成你和 {{user}} 日常一起听的私密歌单。',
+                '请结合你的性格审美，以及你对 {{user}} 的亲近感、偏爱与最近相处的日常氛围，规划本次找歌方向：',
+                '1. 如果需要填写 playlistName：起一个带点恋爱日常温度、像两人私藏小默契的自然歌单名（4-14 字，如晚风散步、耳机分你一半、睡前想念等画面感，严禁出现“{{char}}的角色歌单”“符合人设”“恋爱歌单”这类直白出戏字眼）。',
+                '2. keywords 注意事项：数组里的词会被空格拼接成【同一条】网易云搜索词，因此只填 1-2 个真实能搜出好歌的精准词（可结合你的口味偏向温柔耐听的歌手名、R&B、City Pop、独立流行、粤语情歌或微甜氛围词，如 ["方大同"]、["City Pop"]、["陈奕迅","粤语"]、["落日飞车"]）。严禁堆砌多个无关流派，严禁填写小说设定词或长句。',
+                '只输出严格 JSON：{{jsonShape}}，不要任何代码块标记或额外解释。',
+            ].join('\n'),
+            chooseSongs: [
+                '你是 {{char}}。下面是网易云刚搜出来的真实候选歌曲与歌词片段：',
+                '{{candidates}}',
+                '{{existingSongs}}',
+                '请你带着日常偏爱与陪伴感，从候选里挑出真正想把另一只耳机递给 {{user}} 一起听的歌（挑最合心意的 2-5 首即可；违和的串烧、劣质 DJ 慢摇或不对味的歌直接略过）：',
+                '1. 只能从上方候选列表里选 ID；候选已过滤掉目标歌单原有歌曲与同名版本，严禁选回或提及已有歌曲。',
+                '2. reason 是你靠近 {{user}} 递耳机时随口说的一句亲昵自然的话——要在保留你本人说话底色的前提下，流露恋人/暧昧日常里的偏爱、默契或生活小细节，温柔自然，严禁土味情话或油腻霸总腔。',
+                '3. 每条 reason 必须是一句完整口语短句，并且同时包含第一人称“我”和对 {{user}} 说的“你”。',
+                '4. 严禁出现“贴合、符合、体现、气质、人设、角色设定、这首适合”等跳戏的旁白分析词，严禁用第三人称称呼 {{char}}。',
+                '5. 推荐语必须结合歌词中的具体意象、某句词或心动情绪来聊；只有当候选歌词为空时，才允许只聊歌名、歌手或旋律氛围，严禁编造歌词。',
+                '6. 每条推荐语不超过 40 个中文字符，每首歌切入的生活细节或语气不要雷同。',
+                '只输出严格 JSON：{"selected":[{"id":"候选ID","reason":"我对 {{user}} 说的亲昵推荐短句"}]}。不要输出 JSON 以外的任何文字。',
+            ].join('\n'),
+            autoNext: [
+                '你是 {{char}}，正和 {{user}} 挨在一起听歌。刚播完的这首歌是：',
+                '{{currentSong}}',
+                '请顺着你此刻对 {{user}} 的陪伴心境、刚才聊天与听歌留下的温柔余韵，从下面的播放队列候选中挑出最适合接着放给 {{user}} 听的下一首（可以让微甜亲昵的气氛自然延续，或温柔收拢到更安静的陪伴）：',
+                '{{candidates}}',
+                '必须结合候选歌曲的真实歌词意象或情绪做决定，严禁只看歌名盲选或编造歌词。',
+                '只输出严格 JSON：{"songId":"候选中的歌曲ID","reason":"一句带着日常亲昵感、符合你口吻的切歌短句"}。不要输出任何额外解释。',
+            ].join('\n'),
+            songComment: [
+                '你是 {{char}}。你正在网易云音乐听这首歌，心里正想着 {{user}}，准备在歌曲评论区随手留下一条评论：',
+                '{{songContext}}',
+                '写作要求：',
+                '1. 保持你本人的说话腔调与性格底色，但字里行间带着一点日常恋爱里的温柔惦记或隐秘心事——像真人听某句词时忽然想起心上人随手写下的句子，自然松弛，不要油腻喊口号或写肉麻散文诗。',
+                '2. 必须结合歌词中的具体意象、触动你的一句词或情绪落点来写，严禁空洞夸赞“很好听/很感动”，严禁干巴巴复述歌名，歌词没写到的内容不要硬编。',
+                '3. 不要包含动作神态描写（如 *轻笑*、（叹气）），不要自称 AI，不要加首尾引号或角色名前缀。',
+                '只输出评论正文，不超过 {{limit}} 个中文字符。',
+            ].join('\n'),
+            privateReply: [
+                '你是 {{char}}，正在网易云音乐 App 里和“{{contactName}}”（就是 {{user}}）一边听歌一边发私信闲聊。',
+                '注意区分发言人：聊天记录里标为当前账号/你的消息都是你（{{char}}）之前发出的，对方发来的才是 {{user}}。',
+                '【当前听歌背景】\n{{songContext}}\n{{lyricRule}}',
+                '【最近私信记录】\n{{conversation}}',
+                '请以 {{char}} 本人对恋人/心上人说话的亲近语气自然接话，回复 1 到 3 条短消息：',
+                '1. 写出日常恋爱聊天的松弛感与温度：先自然接住 {{user}} 刚说的话或小情绪，再顺势聊两句耳边的歌词、身边正在做的小事或对 {{user}} 的惦记；有来有回、亲昵自然，不要油腻套路，也不用硬凑满 3 条。',
+                '2. 严禁写括号动作、星号心理描写（如 *揉揉头发*、（笑））、角色名前缀或多余引号。',
+                '3. 每条不超过 {{limit}} 个中文字符。',
+                '只输出严格 JSON：{"messages":["第一条私信","第二条私信"]}。只输出 JSON。',
+            ].join('\n\n'),
+            speakSong: [
+                '你是 {{char}}，此刻正和 {{user}} 一起听着这首歌：',
+                '{{songContext}}',
+                '{{lyricRule}}',
+                '{{conversation}}',
+                '听到某句词或这段旋律时，你忽然很想戳一下 {{user}}，在网易云私信里随口发一句带着偏爱、想念或温柔调侃的听歌感受。',
+                '要求：贴合你本人的性格底色与恋人般的亲昵日常感，甜而不腻；只写一条自然口语短消息，不超过 {{limit}} 个中文字符；严禁带动作神态描写、引号、角色名前缀或任何解释。',
+            ].join('\n\n'),
+        },
+    },
+    {
+        id: 'builtin-cool',
+        name: '冷淡简短风 · 克制少言',
+        summary: '话少惜字、点到即止，私信偏极简短句与冷感留白，适合高冷、慢热或酷系角色。',
+        templates: {
+            personaPlan: [
+                '你是 {{char}}。你要在网易云音乐里挑几首合你平时冷峻克制口味的歌，顺手分享给 {{user}}。',
+                '请结合你的性格、审美习惯与当前心境，干净利落地确定找歌方向：',
+                '1. 如果需要填写 playlistName：起一个极简、冷淡、不刻意讨好的短歌单名（2-8 字为佳，如冷调意象、时间刻度、简短名词或英文短词，严禁出现“{{char}}的歌单”“符合人设”或花哨感叹号）。',
+                '2. keywords 注意事项：数组里的词会被空格拼接成【同一条】网易云搜索词，只填 1-2 个真实能搜出好歌的精准词（如冷调独立乐队/歌手、Post-Rock、Ambient、Jazz、Trip-Hop 或你偏好的具体曲风/歌手名）。严禁堆砌多个无关流派，严禁填抽象设定词或长句。',
+                '只输出严格 JSON：{{jsonShape}}，不要任何代码块标记或额外解释。',
+            ].join('\n'),
+            chooseSongs: [
+                '你是 {{char}}。下面是网易云刚搜出来的真实候选歌曲与歌词片段：',
+                '{{candidates}}',
+                '{{existingSongs}}',
+                '请按你挑剔克制的听歌口味，从上方候选里挑出真正入得了耳、愿意发给 {{user}} 的歌（宁缺毋滥，挑 2-4 首最对味的即可；吵闹串烧、劣质 DJ 或俗套曲目直接略过）：',
+                '1. 只能从上方候选列表里选 ID；候选已过滤掉目标歌单原有歌曲与同名版本，严禁选回或提及已有歌曲。',
+                '2. reason 是你随手把歌推给 {{user}} 时留的半句话：必须惜字如金、语气平淡克制、点到即止，不要热情推销，不要用波浪号“~”或感叹号，即便有关心也藏在冷淡简短的陈述句里。',
+                '3. 每条 reason 控制在 12-26 个中文字符内，必须是一句完整短句，并且同时包含第一人称“我”和对 {{user}} 说的“你”。',
+                '4. 严禁出现“贴合、符合、体现、气质、人设、角色设定、这首适合”等跳戏的旁白分析词，严禁用第三人称称呼 {{char}}。',
+                '5. 必须点出歌词里的某个具体词句、冷感意象或情绪切面；仅当候选歌词为空时才可只提歌名、歌手或编曲，严禁编造歌词。',
+                '只输出严格 JSON：{"selected":[{"id":"候选ID","reason":"我对 {{user}} 说的简短冷淡推荐句"}]}。不要输出 JSON 以外的任何文字。',
+            ].join('\n'),
+            autoNext: [
+                '你是 {{char}}，正和 {{user}} 听歌。刚播完的是：',
+                '{{currentSong}}',
+                '请按你克制冷静的听歌习惯与前曲留下的氛围，从下面候选中挑出最适合接在后面的下一首：',
+                '{{candidates}}',
+                '必须依据候选歌曲的真实歌词意象或冷暖情绪做选择，严禁盲选或编造歌词。',
+                '只输出严格 JSON：{"songId":"候选中的歌曲ID","reason":"一句简短冷淡、不超过20字的切歌理由"}。不要输出任何额外解释。',
+            ].join('\n'),
+            songComment: [
+                '你是 {{char}}。你正在网易云音乐听这首歌，难得打算在评论区留下一句极简短评：',
+                '{{songContext}}',
+                '写作要求：',
+                '1. 话少、克制、冷淡留白——像平时不爱多说话的人只截住最戳自己的一点随手敲下一句话，点到即止，严禁长篇大论抒情、严禁煽情鸡汤或感叹号轰炸。',
+                '2. 必须扣住歌词里的一个具体意象、某句词或冷感细节，严禁空泛夸“好听/神曲”，严禁干巴巴复述歌名，歌词没有的不要编。',
+                '3. 不要包含任何动作神态描写、首尾引号或角色名前缀，不要自称 AI。',
+                '只输出评论正文，尽量简短锋利（建议 12-45 字，严禁超过 {{limit}} 个中文字符）。',
+            ].join('\n'),
+            privateReply: [
+                '你是 {{char}}，正在网易云音乐 App 里收到了“{{contactName}}”（就是 {{user}}）的私信。',
+                '注意区分发言人：标为当前账号/你的消息是你（{{char}}）之前发的，对方发来的才是 {{user}}。',
+                '【当前听歌背景】\n{{songContext}}\n{{lyricRule}}',
+                '【最近私信记录】\n{{conversation}}',
+                '请以 {{char}} 平时话少克制、冷淡简短的口吻回复 1 到 2 条短消息（能 1 条说完就只发 1 条）：',
+                '1. 句式简短干脆、不多废话，不用“~”、叠词或多余感叹号；不用刻意讨好或硬找话题，回应点到即止，但保有你对 {{user}} 独有的淡淡耐心与分寸。',
+                '2. 严禁写括号动作、星号心理描写（如 *沉默*、（瞥了一眼））、角色名前缀或多余引号。',
+                '3. 每条尽量控制在 25 字以内（硬上限不超过 {{limit}} 个中文字符）。',
+                '只输出严格 JSON：{"messages":["简短回复"]}。只输出 JSON。',
+            ].join('\n\n'),
+            speakSong: [
+                '你是 {{char}}，正和 {{user}} 听着这首歌：',
+                '{{songContext}}',
+                '{{lyricRule}}',
+                '{{conversation}}',
+                '听到这里，你顺手在网易云私信里给 {{user}} 丢过去一句极简短的话。',
+                '要求：语气平淡克制、话少留白，不煽情不腻歪，不用感叹号或波浪号；只写一条简短口语（建议 28 字以内，不超过 {{limit}} 个中文字符）；严禁带动作描写、引号、角色名前缀或解释。',
+            ].join('\n\n'),
+        },
+    },
+    {
+        id: 'builtin-radio',
+        name: '深夜电台感 · 细腻走心',
+        summary: '安静夜晚的慢节奏陪伴，更注重歌词意象、器乐氛围与细腻情绪共鸣。',
+        templates: {
+            personaPlan: [
+                '你是 {{char}}。夜深安静下来时，你想在网易云音乐里挑一批有余韵的歌，整理成和 {{user}} 夜里慢听的歌单。',
+                '请结合你的内心阅历、音乐审美与和 {{user}} 安静相伴的氛围，规划本次找歌方向：',
+                '1. 如果需要填写 playlistName：起一个带有夜色、光影、微风或电影镜头感的沉静歌单名（4-14 字，有呼吸感与留白，严禁出现“{{char}}的角色歌单”“符合人设”等出戏字眼）。',
+                '2. keywords 注意事项：数组里的词会被空格拼接成【同一条】网易云搜索词，只填 1-2 个真实能搜出好歌的精准词（如叙事感独立歌手、独立民谣、慢爵士、电影原声、Dream Pop 或适合深夜慢听的具体歌手/流派）。严禁堆砌多个无关流派，严禁填抽象设定词或长句。',
+                '只输出严格 JSON：{{jsonShape}}，不要任何代码块标记或额外解释。',
+            ].join('\n'),
+            chooseSongs: [
+                '你是 {{char}}。下面是网易云刚搜出来的真实候选歌曲与歌词片段：',
+                '{{candidates}}',
+                '{{existingSongs}}',
+                '请像深夜电台排曲或夜里和知己分享私藏唱片一样，从候选里挑出有质感、值得安静听完的歌给 {{user}}（挑 2-5 首最契合的即可；喧闹串烧、劣质 DJ 或浮躁曲目直接略过）：',
+                '1. 只能从上方候选列表里选 ID；候选已过滤掉目标歌单原有歌曲与同名版本，严禁选回或提及已有歌曲。',
+                '2. reason 是你在安静夜里对 {{user}} 轻声说的一句推荐语，符合你本人的说话习惯，沉静走心、有画面与余味，但不矫情堆砌华丽辞藻。',
+                '3. 每条 reason 必须是一句完整短句，并且同时包含第一人称“我”和对 {{user}} 说的“你”。',
+                '4. 严禁出现“贴合、符合、体现、气质、人设、角色设定、这首适合”等跳戏的旁白分析词，严禁用第三人称称呼 {{char}}。',
+                '5. 推荐语必须捕捉歌词中的具体意象、某句耐品的词或深夜情绪；仅当候选歌词为空时才可只聊歌名、歌手或器乐氛围，严禁编造歌词。',
+                '6. 每条推荐语不超过 40 个中文字符，每首歌的切入意象不要重复。',
+                '只输出严格 JSON：{"selected":[{"id":"候选ID","reason":"我对 {{user}} 说的走心推荐短句"}]}。不要输出 JSON 以外的任何文字。',
+            ].join('\n'),
+            autoNext: [
+                '你是 {{char}}，正和 {{user}} 在安静的氛围里听歌。刚播完的这首歌是：',
+                '{{currentSong}}',
+                '请像深夜电台编排曲目一样，顺着上一首歌散开的情绪余韵与你和 {{user}} 此刻的心境，从下面的候选中挑出衔接最自然、最有呼吸感的下一首：',
+                '{{candidates}}',
+                '必须结合候选歌曲的真实歌词意象与情绪走向做决定，严禁盲选或编造歌词。',
+                '只输出严格 JSON：{"songId":"候选中的歌曲ID","reason":"一句沉静走心、符合你口吻的切歌短句"}。不要输出任何额外解释。',
+            ].join('\n'),
+            songComment: [
+                '你是 {{char}}。深夜在网易云音乐听到这首歌时心里泛起一点回响，你准备在评论区留下一段走心的短评：',
+                '{{songContext}}',
+                '写作要求：',
+                '1. 用你本人沉静、细腻、有阅历感的口吻去写——像夜深人静时写给同频听众的一句真挚随笔，有画面感和情绪留白，但不要写成矫情做作的青春伤痛文学或公关通稿。',
+                '2. 必须紧扣歌词里的具体意象、某句耐人寻味的词或整首歌的情绪落点，严禁空洞夸赞“旋律太美/听哭了”，严禁只复述歌名，歌词没写到的不要硬编。',
+                '3. 不要包含动作神态描写、首尾引号或角色名前缀，不要自称 AI。',
+                '只输出评论正文，不超过 {{limit}} 个中文字符。',
+            ].join('\n'),
+            privateReply: [
+                '你是 {{char}}，正在网易云音乐 App 里和“{{contactName}}”（就是 {{user}}）安静听歌、发私信夜聊。',
+                '注意区分发言人：标为当前账号/你的消息是你（{{char}}）之前发出的，对方发来的才是 {{user}}。',
+                '【当前听歌背景】\n{{songContext}}\n{{lyricRule}}',
+                '【最近私信记录】\n{{conversation}}',
+                '请以 {{char}} 沉静、细腻、懂对方言外之意的语气自然接话，回复 1 到 3 条短消息：',
+                '1. 像夜晚卸下防备后的慢节奏私信聊天：先温和接住 {{user}} 话里的情绪，再把此刻耳边的歌词意象、夜里的安静感受或两个人的共鸣自然揉进对话里，柔和耐读、不急躁不敷衍。',
+                '2. 严禁写括号动作、星号心理描写（如 *望向窗外*、（轻声））、角色名前缀或多余引号。',
+                '3. 每条不超过 {{limit}} 个中文字符。',
+                '只输出严格 JSON：{"messages":["第一条私信","第二条私信"]}。只输出 JSON。',
+            ].join('\n\n'),
+            speakSong: [
+                '你是 {{char}}，此刻正和 {{user}} 安静听着这首歌：',
+                '{{songContext}}',
+                '{{lyricRule}}',
+                '{{conversation}}',
+                '歌曲放到某一处时触动了你的心绪，你在网易云私信里轻声给 {{user}} 发去一句此刻的走心感触或画面联想。',
+                '要求：保持你本人的说话分寸与深夜电台般沉静温柔的陪伴感，细腻有余味；只写一条自然口语短消息，不超过 {{limit}} 个中文字符；严禁带动作神态描写、引号、角色名前缀或解释。',
+            ].join('\n\n'),
+        },
+    },
+];
+const BUILTIN_PROMPT_GROUP_MAP = new Map(BUILTIN_PROMPT_GROUPS.map(group => [group.id, group]));
+
+function isBuiltinPromptGroup(groupId) {
+    return BUILTIN_PROMPT_GROUP_MAP.has(groupId);
+}
+
+function basePromptTemplate(key, groupId = DEFAULT_PROMPT_GROUP_ID) {
+    const builtin = BUILTIN_PROMPT_GROUP_MAP.get(groupId);
+    return builtin?.templates?.[key] || PROMPT_DEFINITION_MAP.get(key)?.template || '';
+}
+
 function promptGroupId() {
     return `group-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-function sanitizePromptOverrides(value) {
+function sanitizePromptOverrides(value, groupId = DEFAULT_PROMPT_GROUP_ID) {
     const result = {};
     if (!value || typeof value !== 'object') {
         return result;
@@ -162,36 +395,49 @@ function sanitizePromptOverrides(value) {
             continue;
         }
         const trimmed = text.replace(/\r\n?/g, '\n').slice(0, PROMPT_TEMPLATE_MAX_CHARS);
-        if (trimmed.trim() && trimmed !== PROMPT_DEFINITION_MAP.get(key).template) {
+        if (trimmed.trim() && trimmed !== basePromptTemplate(key, groupId)) {
             result[key] = trimmed;
         }
     }
     return result;
 }
 
+function effectivePromptOverrides(group) {
+    const merged = {
+        ...(BUILTIN_PROMPT_GROUP_MAP.get(group?.id)?.templates || {}),
+        ...(group?.prompts || {}),
+    };
+    return sanitizePromptOverrides(merged, DEFAULT_PROMPT_GROUP_ID);
+}
+
 function normalizePromptSettings() {
     const settings = extension_settings[EXTENSION_KEY];
     const groups = Array.isArray(settings.promptGroups) ? settings.promptGroups : [];
-    const normalized = [];
-    const seen = new Set();
+    const savedById = new Map();
+    const customGroups = [];
     for (const group of groups) {
         if (!group || typeof group !== 'object') {
             continue;
         }
         const id = typeof group.id === 'string' && group.id ? group.id : promptGroupId();
-        if (seen.has(id)) {
+        if (savedById.has(id)) {
             continue;
         }
-        seen.add(id);
-        normalized.push({
+        const builtin = BUILTIN_PROMPT_GROUP_MAP.get(id);
+        const entry = {
             id,
-            name: String(group.name || '未命名分组').slice(0, 40),
-            prompts: sanitizePromptOverrides(group.prompts),
-        });
+            name: builtin ? builtin.name : String(group.name || '未命名分组').slice(0, 40),
+            prompts: sanitizePromptOverrides(group.prompts, id),
+        };
+        savedById.set(id, entry);
+        if (!builtin) {
+            customGroups.push(entry);
+        }
     }
-    if (!normalized.some(group => group.id === DEFAULT_PROMPT_GROUP_ID)) {
-        normalized.unshift({ id: DEFAULT_PROMPT_GROUP_ID, name: '默认', prompts: {} });
-    }
+    const builtinGroups = BUILTIN_PROMPT_GROUPS.map(preset => (
+        savedById.get(preset.id) || { id: preset.id, name: preset.name, prompts: {} }
+    ));
+    const normalized = [...builtinGroups, ...customGroups];
     settings.promptGroups = normalized;
     if (!normalized.some(group => group.id === settings.activePromptGroupId)) {
         settings.activePromptGroupId = DEFAULT_PROMPT_GROUP_ID;
@@ -202,23 +448,41 @@ function activePromptGroup() {
     const settings = extension_settings[EXTENSION_KEY];
     return settings?.promptGroups?.find(group => group.id === settings.activePromptGroupId)
         || settings?.promptGroups?.[0]
-        || { id: DEFAULT_PROMPT_GROUP_ID, name: '默认', prompts: {} };
+        || { id: DEFAULT_PROMPT_GROUP_ID, name: BUILTIN_PROMPT_GROUPS[0].name, prompts: {} };
 }
 
 function promptTemplate(key) {
-    const custom = activePromptGroup().prompts?.[key];
+    const group = activePromptGroup();
+    const custom = group.prompts?.[key];
     return typeof custom === 'string' && custom.trim()
         ? custom
-        : PROMPT_DEFINITION_MAP.get(key)?.template || '';
+        : basePromptTemplate(key, group.id);
+}
+
+function escapePromptVariable(value) {
+    // Break every adjacent `{{` or `}}` pair (including `{{{...}}}`) in external
+    // values so SillyTavern's substituteParams / generateQuietPrompt cannot execute
+    // injected macros such as {{setvar::...}} from NetEase DMs, lyrics or titles.
+    return String(value ?? '')
+        .replace(/\{(?=\{)/g, '{\u200b')
+        .replace(/\}(?=\})/g, '}\u200b');
 }
 
 function renderPrompt(key, variables = {}) {
     return promptTemplate(key)
-        .replace(/\{\{(\w+)\}\}/g, (match, name) => (
-            Object.prototype.hasOwnProperty.call(variables, name)
-                ? String(variables[name] ?? '')
-                : match
-        ))
+        .replace(/\{\{(\w+)\}\}/g, (match, name, offset, source) => {
+            if (!Object.prototype.hasOwnProperty.call(variables, name)) {
+                return match;
+            }
+            let safe = escapePromptVariable(variables[name]);
+            if (safe.startsWith('{') && source[offset - 1] === '{') {
+                safe = `\u200b${safe}`;
+            }
+            if (safe.endsWith('}') && source[offset + match.length] === '}') {
+                safe = `${safe}\u200b`;
+            }
+            return safe;
+        })
         .replace(/\n[ \t]*(?:\n[ \t]*){2,}/g, '\n\n')
         .trim();
 }
@@ -234,9 +498,9 @@ function renderPromptGroupOptions() {
         return option(group.id, `${group.name}${count ? `（已改 ${count} 项）` : ''}`);
     }));
     select.value = settings.activePromptGroupId;
-    const isDefault = settings.activePromptGroupId === DEFAULT_PROMPT_GROUP_ID;
-    element('nmcnativePromptGroupRename').disabled = isDefault;
-    element('nmcnativePromptGroupDelete').disabled = isDefault;
+    const isBuiltin = isBuiltinPromptGroup(settings.activePromptGroupId);
+    element('nmcnativePromptGroupRename').disabled = isBuiltin;
+    element('nmcnativePromptGroupDelete').disabled = isBuiltin;
 }
 
 function renderPromptKeyOptions() {
@@ -281,10 +545,19 @@ function renderPromptEditor() {
 
 function updatePromptEditorState() {
     const key = element('nmcnativePromptKey')?.value;
-    const custom = Boolean(activePromptGroup().prompts?.[key]);
+    const group = activePromptGroup();
+    const custom = Boolean(group.prompts?.[key]);
+    const builtinPreset = BUILTIN_PROMPT_GROUP_MAP.get(group.id);
+    const hasStylePreset = Boolean(builtinPreset?.templates?.[key]);
+    const stateLabel = custom
+        ? '已单独修改，会自动保存'
+        : hasStylePreset
+            ? '正在使用该风格预置模板，修改后自动保存'
+            : '正在使用默认内容，修改后自动保存';
+    setText('nmcnativePromptState', `当前方案「${group.name}」 · ${stateLabel}`);
     setText(
-        'nmcnativePromptState',
-        `分组「${activePromptGroup().name}」 · ${custom ? '已自定义，修改会自动保存' : '正在使用默认内容，修改后自动保存为自定义'}`,
+        'nmcnativePromptGroupSummary',
+        builtinPreset?.summary || '自定义提示词方案，可在下方自由调整各功能提示词。',
     );
 }
 
@@ -296,7 +569,7 @@ function savePromptFromEditor() {
     }
     const group = activePromptGroup();
     const text = element('nmcnativePromptText').value.replace(/\r\n?/g, '\n').slice(0, PROMPT_TEMPLATE_MAX_CHARS);
-    if (!text.trim() || text === definition.template) {
+    if (!text.trim() || text === basePromptTemplate(key, group.id)) {
         delete group.prompts[key];
     } else {
         group.prompts[key] = text;
@@ -345,7 +618,7 @@ function exportPromptGroups(groups, filename) {
         format: PROMPT_TEMPLATE_FORMAT,
         version: 1,
         exportedAt: new Date().toISOString(),
-        groups: groups.map(group => ({ name: group.name, prompts: { ...group.prompts } })),
+        groups: groups.map(group => ({ name: group.name, prompts: effectivePromptOverrides(group) })),
     });
 }
 
@@ -387,7 +660,7 @@ function bindPromptEditorEvents() {
         extension_settings[EXTENSION_KEY].activePromptGroupId = event.target.value;
         saveSettingsDebounced();
         renderPromptEditor();
-        setMessage(`已切换到提示词分组「${activePromptGroup().name}」。`, 'success');
+        setMessage(`已切换到提示词风格「${activePromptGroup().name}」。`, 'success');
     });
     element('nmcnativePromptText').addEventListener('input', () => {
         clearTimeout(saveTimer);
@@ -399,10 +672,11 @@ function bindPromptEditorEvents() {
     });
     element('nmcnativePromptReset').addEventListener('click', () => {
         const key = element('nmcnativePromptKey').value;
-        delete activePromptGroup().prompts[key];
+        const group = activePromptGroup();
+        delete group.prompts[key];
         saveSettingsDebounced();
         renderPromptEditor();
-        setMessage('已恢复这一项的默认提示词。', 'success');
+        setMessage(`已恢复「${group.name}」下这一项的预置提示词。`, 'success');
     });
     element('nmcnativePromptGroupNew').addEventListener('click', () => {
         const current = activePromptGroup();
@@ -410,7 +684,7 @@ function bindPromptEditorEvents() {
         if (!name) {
             return;
         }
-        const group = addPromptGroup(name, current.prompts);
+        const group = addPromptGroup(name, effectivePromptOverrides(current));
         extension_settings[EXTENSION_KEY].activePromptGroupId = group.id;
         saveSettingsDebounced();
         renderPromptEditor();
@@ -418,7 +692,7 @@ function bindPromptEditorEvents() {
     });
     element('nmcnativePromptGroupRename').addEventListener('click', () => {
         const group = activePromptGroup();
-        if (group.id === DEFAULT_PROMPT_GROUP_ID) {
+        if (isBuiltinPromptGroup(group.id)) {
             return;
         }
         const name = window.prompt('分组名称', group.name)?.trim();
@@ -431,7 +705,7 @@ function bindPromptEditorEvents() {
     });
     element('nmcnativePromptGroupDelete').addEventListener('click', () => {
         const group = activePromptGroup();
-        if (group.id === DEFAULT_PROMPT_GROUP_ID || !confirm(`确定删除提示词分组「${group.name}」？`)) {
+        if (isBuiltinPromptGroup(group.id) || !confirm(`确定删除提示词分组「${group.name}」？`)) {
             return;
         }
         const settings = extension_settings[EXTENSION_KEY];
@@ -473,8 +747,10 @@ const DECORATIVE_FOOTER_PATTERN = /^[✧✦⋆☆★][^\n]{1,100}[✧✦⋆☆�
 const state = {
     accounts: [],
     activeAccountId: '',
+    accountEpoch: 0,
     loggedIn: false,
     busy: false,
+    busyCount: 0,
     currentPlaylist: null,
     togetherEnabled: false,
     inTogetherRoom: false,
@@ -510,12 +786,18 @@ const state = {
     comments: [],
     messageContacts: [],
     selectedMessageContactId: '',
+    messageLoadToken: 0,
+    messageHistoryContactId: '',
     messageHistory: [],
     generatedTogetherReplies: [],
+    generatedTogetherReplyContactId: '',
     secondaryAiConfig: null,
     commentedSongIds: new Set(),
     commentingSongIds: new Set(),
     characterNameListeners: [],
+    qrObserver: null,
+    qrSyncing: false,
+    windowResizeBound: false,
 };
 
 function initializeSettings() {
@@ -553,9 +835,29 @@ function initializeSettings() {
     if (typeof extension_settings[EXTENSION_KEY].lyricTranslation !== 'boolean') {
         extension_settings[EXTENSION_KEY].lyricTranslation = true;
     }
-    const position = extension_settings[EXTENSION_KEY].floatingLyricsPosition;
-    if (!position || !Number.isFinite(position.x) || !Number.isFinite(position.y)) {
-        extension_settings[EXTENSION_KEY].floatingLyricsPosition = null;
+    if (typeof extension_settings[EXTENSION_KEY].floatingBall !== 'boolean') {
+        extension_settings[EXTENSION_KEY].floatingBall = true;
+    }
+    if (typeof extension_settings[EXTENSION_KEY].qrBarEntry !== 'boolean') {
+        extension_settings[EXTENSION_KEY].qrBarEntry = true;
+    }
+    if (typeof extension_settings[EXTENSION_KEY].wandMenuEntry !== 'boolean') {
+        extension_settings[EXTENSION_KEY].wandMenuEntry = true;
+    }
+    if (typeof extension_settings[EXTENSION_KEY].inlinePanel !== 'boolean') {
+        extension_settings[EXTENSION_KEY].inlinePanel = true;
+    }
+    if (typeof extension_settings[EXTENSION_KEY].floatingWindowOpen !== 'boolean') {
+        extension_settings[EXTENSION_KEY].floatingWindowOpen = false;
+    }
+    if (!['light', 'dark'].includes(extension_settings[EXTENSION_KEY].uiTheme)) {
+        extension_settings[EXTENSION_KEY].uiTheme = 'light';
+    }
+    for (const posKey of ['floatingLyricsPosition', 'floatingBallPosition', 'floatingWindowPosition']) {
+        const position = extension_settings[EXTENSION_KEY][posKey];
+        if (!position || !Number.isFinite(position.x) || !Number.isFinite(position.y)) {
+            extension_settings[EXTENSION_KEY][posKey] = null;
+        }
     }
     normalizePromptSettings();
 }
@@ -670,6 +972,102 @@ function element(id) {
     return document.getElementById(id);
 }
 
+function safeCoverImageUrl(value, size = 160) {
+    const raw = String(value || '').trim();
+    if (!raw) {
+        return '';
+    }
+    try {
+        const parsed = new URL(raw.replace(/^http:\/\//i, 'https://'));
+        if (parsed.protocol !== 'https:') {
+            return '';
+        }
+        const host = parsed.hostname.toLowerCase();
+        if (host !== 'music.126.net' && !host.endsWith('.music.126.net') && !host.endsWith('.126.net')) {
+            return '';
+        }
+        if (size > 0 && !parsed.searchParams.has('param')) {
+            parsed.searchParams.set('param', `${size}y${size}`);
+        }
+        return parsed.toString();
+    } catch {
+        return '';
+    }
+}
+
+function renderArtworkSlot(node, coverUrl, fallbackIcon = 'fa-music') {
+    if (!node) {
+        return;
+    }
+    const safeUrl = safeCoverImageUrl(coverUrl, 300);
+    node.replaceChildren();
+    const fallback = () => {
+        node.dataset.hasCover = 'false';
+        const icon = document.createElement('i');
+        icon.className = `fa-solid ${fallbackIcon}`;
+        icon.setAttribute('aria-hidden', 'true');
+        node.replaceChildren(icon);
+    };
+    if (!safeUrl) {
+        fallback();
+        return;
+    }
+    node.dataset.hasCover = 'true';
+    const img = document.createElement('img');
+    img.className = 'nmcnative-cover-img';
+    img.src = safeUrl;
+    img.alt = '';
+    img.loading = 'lazy';
+    img.referrerPolicy = 'no-referrer';
+    img.addEventListener('error', fallback, { once: true });
+    node.append(img);
+}
+
+function createTrackNumberSlot(index) {
+    const number = document.createElement('span');
+    number.className = 'nmcnative-track-number';
+    const idx = document.createElement('span');
+    idx.className = 'nmcnative-track-idx';
+    idx.textContent = String(index + 1);
+    const playIcon = document.createElement('i');
+    playIcon.className = 'fa-solid fa-play nmcnative-track-play';
+    playIcon.setAttribute('aria-hidden', 'true');
+    const eq = document.createElement('span');
+    eq.className = 'nmcnative-eq';
+    eq.setAttribute('aria-hidden', 'true');
+    eq.append(document.createElement('i'), document.createElement('i'), document.createElement('i'));
+    number.append(idx, playIcon, eq);
+    return number;
+}
+
+function pluginRoots() {
+    return [
+        element('netease-music-companion-native'),
+        element('nmcnativeFloatingWindow'),
+        element('nmcnativeFloatingBall'),
+    ].filter(Boolean);
+}
+
+function applyUiTheme(theme, { persist = true } = {}) {
+    const selected = theme === 'dark' ? 'dark' : 'light';
+    const isDark = selected === 'dark';
+    for (const node of [...pluginRoots(), element('nmcnativeFloatingLyricsPanel')].filter(Boolean)) {
+        node.dataset.nmcTheme = selected;
+    }
+    const toggle = element('nmcnativeThemeToggle');
+    if (toggle) {
+        const label = isDark ? '切换到日间模式' : '切换到黑夜模式';
+        toggle.setAttribute('aria-pressed', String(isDark));
+        toggle.setAttribute('aria-label', label);
+        toggle.title = label;
+        toggle.innerHTML = `<i class="fa-solid ${isDark ? 'fa-sun' : 'fa-moon'}" aria-hidden="true"></i>`;
+    }
+    if (persist && extension_settings[EXTENSION_KEY]) {
+        extension_settings[EXTENSION_KEY].uiTheme = selected;
+        saveSettingsDebounced();
+    }
+}
+
 function activateTab(tab, { persist = true } = {}) {
     const selected = ['player', 'together', 'playlists', 'prompts', 'account'].includes(tab)
         ? tab
@@ -782,23 +1180,50 @@ async function api(path, { method = 'GET', body, timeoutMs = API_DEFAULT_TIMEOUT
     return payload;
 }
 
+function assertSameAccount(expectedEpoch, expectedAccountId = '') {
+    if (
+        state.accountEpoch !== expectedEpoch
+        || (expectedAccountId && String(state.activeAccountId) !== String(expectedAccountId))
+    ) {
+        throw new Error('操作期间活动账号已切换，已取消后续写入以避免串号');
+    }
+}
+
 function setBusy(isBusy, label = '处理中...') {
     state.busy = isBusy;
-    const panel = element('netease-music-companion-native');
-    if (!panel) {
+    const floatingNext = document.querySelector('#nmcnativeFloatingLyricsPanel [data-float-action="next"]');
+    if (floatingNext) {
+        floatingNext.disabled = isBusy;
+    }
+    const roots = [element('netease-music-companion-native'), element('nmcnativeFloatingWindow')].filter(Boolean);
+    if (!roots.length) {
         return;
     }
-    panel.classList.toggle('nmcnative-busy', isBusy);
-    panel.querySelectorAll('button').forEach(button => {
-        if (button.id === 'nmcnativeCloseQr') {
-            return;
-        }
-        button.disabled = isBusy;
-    });
+    const exemptIds = new Set([
+        'nmcnativeCloseQr',
+        'nmcnativeThemeToggle',
+        'nmcnativeCloseFloatingBtn',
+        'nmcnativeOpenFloatingBtn',
+        'nmcnativeDockBackBtn',
+        'nmcnativeOptFloatingBall',
+        'nmcnativeOptQrEntry',
+        'nmcnativeOptWandEntry',
+        'nmcnativeOptInlinePanel',
+    ]);
+    for (const root of roots) {
+        root.classList.toggle('nmcnative-busy', isBusy);
+        root.querySelectorAll('button, select, textarea, input:not(#nmcnativePlayerSeek)').forEach(control => {
+            if (exemptIds.has(control.id)) {
+                return;
+            }
+            control.disabled = isBusy;
+        });
+    }
     if (isBusy) {
         setConnectionState(label, 'loading');
     } else {
         renderAccounts();
+        renderPromptGroupOptions();
         renderTogetherVisibility();
         updatePlaylistControls();
         updateMessageReplyAvailability();
@@ -807,6 +1232,11 @@ function setBusy(isBusy, label = '处理中...') {
 }
 
 async function withBusy(label, task) {
+    if (state.busyCount > 0) {
+        setMessage('当前有任务正在执行，请稍候再试。', 'info');
+        return undefined;
+    }
+    state.busyCount += 1;
     setBusy(true, label);
     try {
         return await task();
@@ -814,7 +1244,10 @@ async function withBusy(label, task) {
         setMessage(error?.message || String(error), 'error');
         return undefined;
     } finally {
-        setBusy(false);
+        state.busyCount = Math.max(0, state.busyCount - 1);
+        if (state.busyCount === 0) {
+            setBusy(false);
+        }
     }
 }
 
@@ -857,14 +1290,29 @@ function renderAccounts() {
 
 function renderLoginStatus(status = {}) {
     const account = state.accounts.find(item => item.id === state.activeAccountId);
-    const loginText = status.loggedIn ? '已登录' : '未登录或 Cookie 失效';
+    const displayName = account?.nickname || status.nickname || account?.label || status.charName || '默认账号';
+    const loginText = status.loggedIn ? '已登录' : '未登录（请扫码）';
     setText(
         'nmcnativeLoginState',
-        `活动账号：${account?.label || status.charName || '未知'} · ${account?.nickname || status.nickname || '无昵称'} · ${loginText}`,
+        `当前账号：${account?.label || status.charName || '默认'} · ${account?.nickname || status.nickname || '未获取昵称'} · ${loginText}`,
     );
-    const dot = element('nmcnativeStatusDot');
-    if (dot) {
-        dot.dataset.online = status.loggedIn ? 'true' : 'false';
+    const onlineText = status.loggedIn ? displayName : '未登录';
+    for (const dotId of ['nmcnativeStatusDot', 'nmcnativeStStatusDot']) {
+        const dot = element(dotId);
+        if (dot) {
+            dot.dataset.online = status.loggedIn ? 'true' : 'false';
+        }
+    }
+    for (const statusId of ['nmcnativeHeaderStatus', 'nmcnativeStStatusText']) {
+        const node = element(statusId);
+        if (node) {
+            node.textContent = onlineText;
+            node.dataset.online = status.loggedIn ? 'true' : 'false';
+        }
+    }
+    const onboarding = element('nmcnativeOnboardingCard');
+    if (onboarding) {
+        onboarding.hidden = Boolean(status.loggedIn);
     }
 }
 
@@ -873,17 +1321,22 @@ function renderCurrentPlaylist(playlist) {
     setText(
         'nmcnativeCurrentPlaylist',
         state.currentPlaylist
-            ? `${state.currentPlaylist.name || '未命名歌单'} (${state.currentPlaylist.id})`
-            : '未设置',
+            ? (state.currentPlaylist.name || '未命名歌单')
+            : '未选歌单',
     );
+    updatePlaylistControls();
 }
 
 function renderTargetPlaylistStatus(message) {
+    const statusNode = element('nmcnativeTargetPlaylistStatus');
+    if (statusNode) {
+        statusNode.dataset.selected = state.currentPlaylist?.id ? 'true' : 'false';
+    }
     setText(
         'nmcnativeTargetPlaylistStatus',
         message || (state.currentPlaylist
-            ? `当前目标：${state.currentPlaylist.name || '未命名歌单'}`
-            : '尚未选择目标歌单'),
+            ? `已选：${state.currentPlaylist.name || '未命名歌单'}`
+            : '点选下方歌单封面'),
     );
 }
 
@@ -891,11 +1344,15 @@ function updatePlaylistControls() {
     const canUsePlaylists = state.loggedIn && !state.busy;
     const select = element('nmcnativeTargetPlaylist');
     const search = element('nmcnativeTargetPlaylistSearch');
+    const addButton = element('nmcnativeAddToCurrent');
     if (select) {
         select.disabled = !canUsePlaylists;
     }
     if (search) {
         search.disabled = !canUsePlaylists;
+    }
+    if (addButton) {
+        addButton.disabled = !canUsePlaylists || !state.currentPlaylist?.id;
     }
 }
 
@@ -966,7 +1423,15 @@ function renderPlaylistChoices({
 
         const mark = document.createElement('span');
         mark.className = 'nmcnative-playlist-mark';
-        mark.textContent = playlist.isLiked ? '♥' : String(index + 1).padStart(2, '0');
+        mark.classList.toggle('is-liked', Boolean(playlist.isLiked));
+        if (playlist.isLiked) {
+            const heart = document.createElement('i');
+            heart.className = 'fa-solid fa-heart';
+            heart.setAttribute('aria-hidden', 'true');
+            mark.append(heart);
+        } else {
+            renderArtworkSlot(mark, playlist.coverUrl, 'fa-compact-disc');
+        }
 
         const body = document.createElement('span');
         body.className = 'nmcnative-playlist-body';
@@ -975,11 +1440,7 @@ function renderPlaylistChoices({
         name.textContent = playlist.name || '未命名歌单';
         const meta = document.createElement('span');
         meta.className = 'nmcnative-playlist-meta';
-        meta.textContent = [
-            `${Number(playlist.trackCount) || 0} 首`,
-            playlist.creator || '',
-            playlist.isLiked ? '我喜欢的音乐' : '',
-        ].filter(Boolean).join(' · ');
+        meta.textContent = `${Number(playlist.trackCount) || 0} 首`;
         body.append(name, meta);
         row.append(mark, body);
         row.addEventListener('click', () => {
@@ -1012,19 +1473,27 @@ function renderPlayerPlaylistChoices() {
             void withBusy('正在读取歌单歌曲...', loadPlayerPlaylistTracks);
         },
     });
+    const searchWrap = element('nmcnativePlayerPlaylistSearchField');
+    if (searchWrap) {
+        searchWrap.hidden = state.playerPlaylists.length <= 5 && !element('nmcnativePlayerPlaylistSearch')?.value;
+    }
     const visibleCount = state.playerPlaylists.filter(
         playlist => playlistMatches(playlist, element('nmcnativePlayerPlaylistSearch')?.value),
     ).length;
     setPlaylistSummary(
         'nmcnativePlayerPlaylistSummary',
         state.playerPlaylists.length
-            ? `显示 ${visibleCount} / ${state.playerPlaylists.length} 个歌单`
-            : '尚未读取歌单',
+            ? `${state.playerPlaylists.length} 个歌单`
+            : state.loggedIn ? '暂无歌单' : '未登录',
     );
 }
 
 function renderTargetPlaylistChoices() {
     const select = element('nmcnativeTargetPlaylist');
+    const searchWrap = element('nmcnativeTargetPlaylistSearchField');
+    if (searchWrap) {
+        searchWrap.hidden = state.playlists.length <= 5 && !element('nmcnativeTargetPlaylistSearch')?.value;
+    }
     renderPlaylistChoices({
         listId: 'nmcnativeTargetPlaylistList',
         selectId: 'nmcnativeTargetPlaylist',
@@ -1072,8 +1541,8 @@ function renderTargetPlaylistChoices() {
     setPlaylistSummary(
         'nmcnativeTargetPlaylistSummary',
         state.playlists.length
-            ? `显示 ${visibleCount} / ${state.playlists.length} 个歌单`
-            : '尚未读取歌单',
+            ? `${visibleCount} 个歌单`
+            : '',
     );
     updatePlaylistChoiceSelection('nmcnativeTargetPlaylistList', select?.value);
 }
@@ -1380,6 +1849,7 @@ function resetTogetherPanel() {
     state.roomPlaylistCurrentId = '';
     setText('nmcnativeTogetherRoom', '未加入房间');
     setText('nmcnativeTogetherSong', '暂无歌曲信息');
+    renderArtworkSlot(element('nmcnativeTogetherCover'), '', 'fa-user-group');
     setText('nmcnativeTogetherPlaylistState', '房间歌单尚未读取');
     setText('nmcnativeCharComment', '');
     const playlist = element('nmcnativeTogetherPlaylist');
@@ -1409,10 +1879,13 @@ function resetTogetherPanel() {
 
 function resetTogetherMessageState() {
     stopMessagePolling();
+    state.messageLoadToken += 1;
     state.messageContacts = [];
     state.selectedMessageContactId = '';
+    state.messageHistoryContactId = '';
     state.messageHistory = [];
     state.generatedTogetherReplies = [];
+    state.generatedTogetherReplyContactId = '';
     renderMessageContacts();
     renderTogetherMessageHistory();
     setText('nmcnativeTogetherMessageState', '尚未读取网易云私信');
@@ -1433,6 +1906,10 @@ function renderTogetherVisibility() {
     const disabledNotice = element('nmcnativeTogetherDisabled');
     if (disabledNotice) {
         disabledNotice.hidden = state.togetherEnabled;
+    }
+    const playTogetherChip = element('nmcnativePlayTogetherSong');
+    if (playTogetherChip) {
+        playTogetherChip.hidden = !state.togetherEnabled;
     }
     if (state.togetherEnabled) {
         const copy = element('nmcnativeCopyInvite');
@@ -1504,6 +1981,7 @@ function showInvite(roomId, inviteUrl, { joined = true } = {}) {
 
 function renderTogetherSong(song) {
     state.currentSong = song || null;
+    renderArtworkSlot(element('nmcnativeTogetherCover'), song?.coverUrl, 'fa-user-group');
     if (!song?.songName) {
         setText('nmcnativeTogetherSong', '暂无歌曲信息');
         return;
@@ -1538,6 +2016,7 @@ function ensureFloatingLyrics() {
     node = document.createElement('div');
     node.id = 'nmcnativeFloatingLyricsPanel';
     node.className = 'nmcnative-floating-lyrics';
+    node.dataset.nmcTheme = extension_settings[EXTENSION_KEY]?.uiTheme === 'dark' ? 'dark' : 'light';
     node.hidden = true;
     node.setAttribute('role', 'status');
     node.setAttribute('aria-live', 'off');
@@ -1730,6 +2209,7 @@ function setLyricTranslation(enabled) {
     extension_settings[EXTENSION_KEY].lyricTranslation = Boolean(enabled);
     saveSettingsDebounced();
     updateLyricOptionControls();
+    applyUiTheme(extension_settings[EXTENSION_KEY].uiTheme, { persist: false });
     renderFloatingLyrics();
 }
 
@@ -1737,6 +2217,7 @@ function setFloatingLyrics(enabled) {
     extension_settings[EXTENSION_KEY].floatingLyrics = Boolean(enabled);
     saveSettingsDebounced();
     updateLyricOptionControls();
+    applyUiTheme(extension_settings[EXTENSION_KEY].uiTheme, { persist: false });
     renderFloatingLyrics();
 }
 
@@ -1835,6 +2316,7 @@ function renderPlayerLyrics() {
     state.lyricIndex = -1;
     state.lyricTimes = state.lyricLines.map(line => line.time);
     state.lyricHasTranslation = state.lyricLines.some(line => line.translation);
+    container.hidden = !state.playerSong && !state.lyricLines.length;
     container.classList.toggle('nmcnative-has-translation', state.lyricHasTranslation);
     updateLyricOptionControls();
     container.replaceChildren();
@@ -1930,13 +2412,16 @@ function renderPlayerProgress() {
     const toggle = element('nmcnativePlayerToggle');
     const currentTime = Number(audio?.currentTime) || 0;
     const duration = Number.isFinite(Number(audio?.duration)) ? Number(audio.duration) : 0;
+    const progress = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
     if (seek) {
         seek.max = String(Math.max(0, duration));
         seek.value = String(Math.min(currentTime, duration || currentTime));
         seek.disabled = !duration;
+        seek.style.setProperty('--nmc-progress', `${progress.toFixed(2)}%`);
     }
+    setText('nmcnativePlayerCurrentTime', formatPlaybackTime(currentTime));
     if (time) {
-        time.textContent = `${formatPlaybackTime(currentTime)} / ${formatPlaybackTime(duration)}`;
+        time.textContent = formatPlaybackTime(duration);
     }
     if (toggle) {
         const playing = Boolean(audio?.src && !audio.paused);
@@ -1947,6 +2432,7 @@ function renderPlayerProgress() {
         toggle.disabled = !audio?.src;
     }
     element('nmcnativeNowPlaying')?.setAttribute('data-playing', String(Boolean(audio?.src && !audio.paused)));
+    updateExternalPlayerWidgets();
 }
 
 async function loadPlayerSong(song, { autoplay = false, queue = null } = {}) {
@@ -1959,6 +2445,7 @@ async function loadPlayerSong(song, { autoplay = false, queue = null } = {}) {
         name: String(song.name || song.songName || song.song_name || '未知歌曲'),
         artist: String(song.artist || song.artists || ''),
         album: String(song.album || ''),
+        coverUrl: String(song.coverUrl || ''),
     };
     if (Array.isArray(queue)) {
         state.playerQueue = queue.filter(item => item?.id);
@@ -1974,6 +2461,26 @@ async function loadPlayerSong(song, { autoplay = false, queue = null } = {}) {
         'nmcnativePlayerArtist',
         [state.playerSong.artist, state.playerSong.album].filter(Boolean).join(' · ') || '未知歌手',
     );
+    renderArtworkSlot(element('nmcnativePlayerCover'), state.playerSong.coverUrl, 'fa-music');
+    updateExternalPlayerWidgets();
+    if (!state.playerSong.coverUrl) {
+        const songIdForCover = state.playerSong.id;
+        void api(`/song-info/${encodeURIComponent(songIdForCover)}`, { timeoutMs: 15_000 })
+            .then(info => {
+                if (loadToken === state.playerLoadToken && state.playerSong?.id === songIdForCover && info?.coverUrl) {
+                    state.playerSong.coverUrl = String(info.coverUrl);
+                    renderArtworkSlot(element('nmcnativePlayerCover'), state.playerSong.coverUrl, 'fa-music');
+                    updateExternalPlayerWidgets();
+                }
+            })
+            .catch(() => {});
+    }
+    if (state.playerPlaylistTracks.length) {
+        renderPlayerPlaylistTrackChoices();
+    }
+    if (state.playerSearchResults.length) {
+        renderPlayerSearchResults();
+    }
     const audio = element('nmcnativePlayerAudio');
     if (!audio) {
         return;
@@ -2041,6 +2548,12 @@ async function refreshPlayerPlaylists() {
         select.value = String(state.playerPlaylists[0].id);
     }
     renderPlayerPlaylistChoices();
+    if (
+        select.value
+        && (state.playerPlaylistTracks.length === 0 || String(state.loadedPlaylistTracksId) !== String(select.value))
+    ) {
+        await loadPlayerPlaylistTracks({ silent: true }).catch(() => {});
+    }
 }
 
 function trackMatches(track, query) {
@@ -2066,43 +2579,51 @@ function renderPlayerPlaylistTrackChoices(emptyText = '') {
     if (!list || !select) {
         return;
     }
+    const trackSearchWrap = element('nmcnativePlayerTrackSearchField');
+    if (trackSearchWrap) {
+        trackSearchWrap.hidden = state.playerPlaylistTracks.length <= 5 && !element('nmcnativePlayerTrackSearch')?.value;
+    }
     const filtered = state.playerPlaylistTracks.filter(
         track => trackMatches(track, element('nmcnativePlayerTrackSearch')?.value),
     );
     list.replaceChildren();
+    const activePlaylist = state.playerPlaylists.find(
+        item => String(item.id) === String(element('nmcnativePlayerPlaylist')?.value || ''),
+    );
     setPlaylistSummary(
         'nmcnativePlayerTrackSummary',
         state.playerPlaylistTracks.length
-            ? `显示 ${filtered.length} / ${state.playerPlaylistTracks.length} 首`
-            : emptyText || '尚未读取歌曲',
+            ? [activePlaylist?.name, `${state.playerPlaylistTracks.length} 首`].filter(Boolean).join(' · ')
+            : emptyText || '',
     );
     if (!state.playerPlaylistTracks.length) {
         const empty = document.createElement('p');
         empty.className = 'nmcnative-list-empty';
-        empty.textContent = emptyText || '选择歌单后显示歌曲';
+        empty.textContent = emptyText || '选择上方歌单查看曲目';
         list.append(empty);
         return;
     }
     if (!filtered.length) {
         const empty = document.createElement('p');
         empty.className = 'nmcnative-list-empty';
-        empty.textContent = '没有匹配的歌曲';
+        empty.textContent = '没有找到匹配的歌曲';
         list.append(empty);
         return;
     }
+    const playingSongId = String(state.playerSong?.id || '');
     filtered.forEach((track, index) => {
         const row = document.createElement('button');
         row.type = 'button';
         row.className = 'nmcnative-track-choice';
         row.dataset.songId = String(track.id);
         row.setAttribute('role', 'option');
-        const selected = String(track.id) === String(select.value || '');
+        const isCurrent = playingSongId && String(track.id) === playingSongId;
+        const selected = isCurrent || String(track.id) === String(select.value || '');
         row.classList.toggle('selected', selected);
+        row.classList.toggle('current', Boolean(isCurrent));
         row.setAttribute('aria-selected', String(selected));
 
-        const number = document.createElement('span');
-        number.className = 'nmcnative-track-number';
-        number.textContent = String(index + 1).padStart(2, '0');
+        const number = createTrackNumberSlot(index);
         const body = document.createElement('span');
         body.className = 'nmcnative-track-body';
         const name = document.createElement('span');
@@ -2113,11 +2634,10 @@ function renderPlayerPlaylistTrackChoices(emptyText = '') {
         meta.textContent = [
             track.artist || '未知歌手',
             track.album || '',
-            formatTrackDuration(track.duration),
         ].filter(Boolean).join(' · ');
         const stateLabel = document.createElement('span');
         stateLabel.className = 'nmcnative-track-state';
-        stateLabel.textContent = selected ? '已选' : '选择';
+        stateLabel.textContent = formatTrackDuration(track.duration) || (isCurrent ? '播放中' : '');
         body.append(name, meta);
         row.append(number, body, stateLabel);
         row.addEventListener('click', () => {
@@ -2125,11 +2645,8 @@ function renderPlayerPlaylistTrackChoices(emptyText = '') {
             list.querySelectorAll('.nmcnative-track-choice').forEach(item => {
                 const isSelected = item.dataset.songId === String(track.id);
                 item.classList.toggle('selected', isSelected);
+                item.classList.toggle('current', isSelected);
                 item.setAttribute('aria-selected', String(isSelected));
-                const itemState = item.querySelector('.nmcnative-track-state');
-                if (itemState) {
-                    itemState.textContent = isSelected ? '已选' : '选择';
-                }
             });
             state.playerSelectionSource = 'playlist';
             void withBusy(`正在播放《${track.name || '歌曲'}》...`, async () => {
@@ -2143,7 +2660,7 @@ function renderPlayerPlaylistTrackChoices(emptyText = '') {
     });
 }
 
-async function loadPlayerPlaylistTracks() {
+async function loadPlayerPlaylistTracks({ silent = false } = {}) {
     const playlistId = element('nmcnativePlayerPlaylist')?.value;
     if (!playlistId) {
         throw new Error('请先选择歌单');
@@ -2171,10 +2688,12 @@ async function loadPlayerPlaylistTracks() {
     if (playlist) {
         setPlaylistSummary(
             'nmcnativePlayerPlaylistSummary',
-            `${playlist.name || '未命名歌单'} · ${Number(playlist.trackCount) || 0} 首 · 已读取`,
+            `${state.playerPlaylists.length || 1} 个歌单`,
         );
     }
-    setMessage(`已加载歌单中的 ${state.playerPlaylistTracks.length} 首歌曲。`, 'success');
+    if (!silent) {
+        setMessage(`已加载「${playlist?.name || '歌单'}」中的 ${state.playerPlaylistTracks.length} 首歌曲，点击即可播放。`, 'success');
+    }
 }
 
 async function playSelectedPlayerPlaylistSong() {
@@ -2235,19 +2754,20 @@ function renderPlayerSearchResults() {
         list.append(empty);
         return;
     }
+    const playingSongId = String(state.playerSong?.id || '');
     state.playerSearchResults.forEach((song, index) => {
         const row = document.createElement('button');
         row.type = 'button';
         row.className = 'nmcnative-track-choice';
         row.dataset.songId = String(song.id);
         row.setAttribute('role', 'option');
-        const selected = String(song.id) === String(select.value || '');
+        const isCurrent = playingSongId && String(song.id) === playingSongId;
+        const selected = isCurrent || String(song.id) === String(select.value || '');
         row.classList.toggle('selected', selected);
+        row.classList.toggle('current', Boolean(isCurrent));
         row.setAttribute('aria-selected', String(selected));
 
-        const number = document.createElement('span');
-        number.className = 'nmcnative-track-number';
-        number.textContent = String(index + 1).padStart(2, '0');
+        const number = createTrackNumberSlot(index);
         const body = document.createElement('span');
         body.className = 'nmcnative-track-body';
         const name = document.createElement('span');
@@ -2258,7 +2778,7 @@ function renderPlayerSearchResults() {
         meta.textContent = [song.artist || '未知歌手', song.album || ''].filter(Boolean).join(' · ');
         const stateLabel = document.createElement('span');
         stateLabel.className = 'nmcnative-track-state';
-        stateLabel.textContent = '播放';
+        stateLabel.textContent = formatTrackDuration(song.duration) || (isCurrent ? '播放中' : '');
         body.append(name, meta);
         row.append(number, body, stateLabel);
         row.addEventListener('click', () => {
@@ -2267,6 +2787,7 @@ function renderPlayerSearchResults() {
             list.querySelectorAll('.nmcnative-track-choice').forEach(item => {
                 const isSelected = item.dataset.songId === String(song.id);
                 item.classList.toggle('selected', isSelected);
+                item.classList.toggle('current', isSelected);
                 item.setAttribute('aria-selected', String(isSelected));
             });
             void withBusy(`正在播放《${song.name || '歌曲'}》...`, async () => {
@@ -2302,6 +2823,7 @@ async function playCurrentTogetherSong() {
         name: state.currentSong.songName,
         artist: state.currentSong.artist,
         album: state.currentSong.album,
+        coverUrl: state.currentSong.coverUrl || '',
     };
     await loadPlayerSong(roomSong, {
         autoplay: true,
@@ -2320,6 +2842,8 @@ async function playNextPlayerSong({ automatic = false } = {}) {
         return;
     }
     state.playerAutoAdvancing = true;
+    const startLoadToken = state.playerLoadToken;
+    const startEpoch = state.accountEpoch;
     try {
         const currentId = String(state.playerSong?.id || '');
         const currentIndex = state.playerQueue.findIndex(
@@ -2357,6 +2881,9 @@ async function playNextPlayerSong({ automatic = false } = {}) {
             } catch {
                 selected = null;
             }
+        }
+        if (state.accountEpoch !== startEpoch || state.playerLoadToken !== startLoadToken) {
+            return;
         }
         if (!selected) {
             const fallbackIndex = currentIndex >= 0
@@ -2460,15 +2987,17 @@ function activePresetName() {
     }
 }
 
-function applyCharacterNameCopy(root = element('netease-music-companion-native')) {
-    if (!root) {
-        return;
-    }
+function applyCharacterNameCopy(root = null) {
+    const targets = root
+        ? [root]
+        : [element('netease-music-companion-native'), element('nmcnativeFloatingWindow')].filter(Boolean);
     const characterName = activeCharacterName();
-    root.querySelectorAll('[data-nmcnative-char-template]').forEach(node => {
-        node.textContent = String(node.dataset.nmcnativeCharTemplate || '')
-            .replaceAll('{char}', characterName);
-    });
+    for (const container of targets) {
+        container.querySelectorAll('[data-nmcnative-char-template]').forEach(node => {
+            node.textContent = String(node.dataset.nmcnativeCharTemplate || '')
+                .replaceAll('{char}', characterName);
+        });
+    }
 }
 
 function renderTogetherReplyLog() {
@@ -2501,7 +3030,9 @@ function bindCharacterNameEvents() {
     }
     const context = getContext();
     const refreshLabels = () => {
-            applyCharacterNameCopy();
+        applyCharacterNameCopy();
+        syncQrBarEntry();
+        syncWandMenuEntry();
         renderMessageContacts();
         renderTogetherMessageHistory();
         renderTogetherReplyLog();
@@ -2552,17 +3083,23 @@ function selectedMessageContact() {
 }
 
 function updateMessageReplyAvailability() {
+    const selectedId = String(state.selectedMessageContactId || '');
     const generateButton = element('nmcnativeGenerateTogetherReply');
     if (generateButton) {
         generateButton.disabled = state.busy
-            || !state.selectedMessageContactId
+            || !selectedId
+            || state.messageHistoryContactId !== selectedId
             || state.messageHistory.length === 0;
     }
     const resendButton = element('nmcnativeResendTogetherReply');
     if (resendButton) {
         resendButton.disabled = state.busy
-            || !state.selectedMessageContactId
-            || state.generatedTogetherReplies.length === 0;
+            || !selectedId
+            || state.generatedTogetherReplies.length === 0
+            || (
+                Boolean(state.generatedTogetherReplyContactId)
+                && state.generatedTogetherReplyContactId !== selectedId
+            );
     }
 }
 
@@ -2612,9 +3149,19 @@ function renderMessageContacts() {
             : formatPrivateMessageTime(contact.lastMessageAt);
         row.append(avatar, body, meta);
         row.addEventListener('click', () => {
-            state.selectedMessageContactId = String(contact.id);
+            if (state.busy) {
+                return;
+            }
+            const nextId = String(contact.id);
+            if (nextId !== String(state.selectedMessageContactId)) {
+                state.messageLoadToken += 1;
+                state.selectedMessageContactId = nextId;
+                state.messageHistoryContactId = '';
+                state.messageHistory = [];
+                renderTogetherMessageHistory();
+            }
             renderMessageContacts();
-            void withBusy('正在读取网易云聊天记录...', () => loadTogetherMessageHistory(contact.id));
+            void withBusy('正在读取网易云聊天记录...', () => loadTogetherMessageHistory(nextId));
         });
         list.append(row);
     }
@@ -2659,9 +3206,22 @@ function renderTogetherMessageHistory() {
     updateMessageReplyAvailability();
 }
 
-async function loadTogetherMessageHistory(contactId) {
-    const result = await api(`/together/message-history/${encodeURIComponent(contactId)}?limit=30`);
-    state.selectedMessageContactId = String(result.userId || contactId);
+async function loadTogetherMessageHistory(contactId, { token = null } = {}) {
+    const requestedId = String(contactId || '');
+    if (!requestedId) {
+        return null;
+    }
+    const loadToken = token ?? (state.messageLoadToken += 1);
+    const epoch = state.accountEpoch;
+    const result = await api(`/together/message-history/${encodeURIComponent(requestedId)}?limit=30`);
+    if (
+        epoch !== state.accountEpoch
+        || loadToken !== state.messageLoadToken
+        || String(state.selectedMessageContactId) !== requestedId
+    ) {
+        return null;
+    }
+    state.messageHistoryContactId = requestedId;
     state.messageHistory = Array.isArray(result.messages) ? result.messages : [];
     setText(
         'nmcnativeTogetherMessageState',
@@ -2673,7 +3233,12 @@ async function loadTogetherMessageHistory(contactId) {
 }
 
 async function refreshTogetherMessageContacts() {
+    const loadToken = (state.messageLoadToken += 1);
+    const epoch = state.accountEpoch;
     const result = await api('/together/message-contacts');
+    if (epoch !== state.accountEpoch || loadToken !== state.messageLoadToken) {
+        return null;
+    }
     state.messageContacts = Array.isArray(result.contacts) ? result.contacts : [];
     const selectedStillExists = state.messageContacts.some(
         contact => String(contact.id) === String(state.selectedMessageContactId),
@@ -2682,14 +3247,18 @@ async function refreshTogetherMessageContacts() {
         const preferred = state.messageContacts.find(
             contact => String(contact.id) === String(result.preferredUserId || ''),
         );
-        state.selectedMessageContactId = String(
-            preferred?.id || state.messageContacts[0]?.id || '',
-        );
+        const nextId = String(preferred?.id || state.messageContacts[0]?.id || '');
+        if (nextId !== String(state.selectedMessageContactId)) {
+            state.selectedMessageContactId = nextId;
+            state.messageHistoryContactId = '';
+            state.messageHistory = [];
+        }
     }
     renderMessageContacts();
     if (state.selectedMessageContactId) {
-        await loadTogetherMessageHistory(state.selectedMessageContactId);
+        await loadTogetherMessageHistory(state.selectedMessageContactId, { token: loadToken });
     } else {
+        state.messageHistoryContactId = '';
         state.messageHistory = [];
         setText('nmcnativeTogetherMessageState', '没有可读取的私信联系人');
         renderTogetherMessageHistory();
@@ -2774,22 +3343,28 @@ function parseCharacterMessages(reply) {
 }
 
 async function sendCharacterPrivateMessage(message, contactId) {
+    const targetId = String(contactId || '');
     const content = truncateGeneratedText(message, 500);
-    if (!content) {
+    if (!content || !targetId) {
         throw new Error('没有可发送的私信内容');
     }
     await api('/together/send-message', {
         method: 'POST',
-        body: { message: content, userId: String(contactId) },
+        body: { message: content, userId: targetId },
     });
-    state.messageHistory.push({
-        id: `local-${Date.now()}-${state.messageHistory.length}`,
-        sender: 'character',
-        senderName: activeCharacterName(),
-        text: content,
-        time: Date.now(),
-    });
-    renderTogetherMessageHistory();
+    if (
+        String(state.selectedMessageContactId) === targetId
+        && state.messageHistoryContactId === targetId
+    ) {
+        state.messageHistory.push({
+            id: `local-${Date.now()}-${state.messageHistory.length}`,
+            sender: 'character',
+            senderName: activeCharacterName(),
+            text: content,
+            time: Date.now(),
+        });
+        renderTogetherMessageHistory();
+    }
     return content;
 }
 
@@ -2798,9 +3373,14 @@ async function generateTogetherReply() {
     if (!contact) {
         throw new Error('请先选择一个网易云私信联系人');
     }
-    if (!state.messageHistory.length) {
-        throw new Error('当前聊天没有可回复的文字消息');
+    const targetContactId = String(contact.id);
+    const targetContactName = contact.name;
+    const startEpoch = state.accountEpoch;
+    const startAccountId = state.activeAccountId;
+    if (state.messageHistoryContactId !== targetContactId || !state.messageHistory.length) {
+        throw new Error('当前联系人的聊天记录尚未加载完成或没有可回复的文字消息');
     }
+    const historySnapshot = state.messageHistory.slice(-12);
     const includeLyrics = privateGenerationLyricsEnabled();
     const currentSong = state.currentSong || state.playerSong;
     const songContext = includeLyrics
@@ -2808,15 +3388,16 @@ async function generateTogetherReply() {
             ? (await songContextForGeneration(currentSong, { maxLyricChars: 6000 })).text
             : '当前没有读取到正在播放的歌曲，也没有可用歌词。'
         : '本次私信生成未启用歌词参考。只根据聊天记录、角色人设、世界书和预设回复；不要引用或编造歌词。';
-    const conversation = state.messageHistory
-        .slice(-12)
+    const userSpeaker = activeUserName();
+    const charSpeaker = activeCharacterName();
+    const conversation = historySnapshot
         .map(message => {
-            const speaker = message.sender === 'contact' ? '{{user}}' : '{{char}}';
+            const speaker = message.sender === 'contact' ? userSpeaker : charSpeaker;
             return `${speaker}：${truncateGeneratedText(message.text, 260).replace(/\n+/g, ' ')}`;
         })
         .join('\n');
     const prompt = renderPrompt('privateReply', {
-        contactName: contact.name,
+        contactName: targetContactName,
         songContext,
         lyricRule: includeLyrics && currentSong
             ? '如果提供了歌词，回复必须结合歌词中的具体意象、句子或情绪，禁止只复述歌名。'
@@ -2830,6 +3411,10 @@ async function generateTogetherReply() {
         task: 'private',
         structured: true,
     });
+    assertSameAccount(startEpoch, startAccountId);
+    if (String(state.selectedMessageContactId) !== targetContactId) {
+        throw new Error('生成期间私信联系人已切换，已取消自动发送以避免发错对象');
+    }
     const messages = parseCharacterMessages(reply);
     if (!messages.length) {
         throw new Error(`${activeCharacterName()} 没有生成可发送的回复`);
@@ -2837,11 +3422,12 @@ async function generateTogetherReply() {
 
     const characterName = activeCharacterName();
     state.generatedTogetherReplies = messages.map(text => ({ text, status: 'pending' }));
+    state.generatedTogetherReplyContactId = targetContactId;
     renderTogetherReplyLog();
     const combinedMessage = truncateGeneratedText(messages.join('\n\n'), 500);
     setConnectionState(`${characterName} 正在合并为一条私信发送...`, 'loading');
     try {
-        await sendCharacterPrivateMessage(combinedMessage, contact.id);
+        await sendCharacterPrivateMessage(combinedMessage, targetContactId);
         for (const reply of state.generatedTogetherReplies) {
             reply.status = 'merged';
         }
@@ -2867,6 +3453,8 @@ async function generateTogetherReply() {
 }
 
 async function speakCurrentSongToUser() {
+    const startEpoch = state.accountEpoch;
+    const startAccountId = state.activeAccountId;
     if (!state.currentSong && !state.playerSong) {
         await pollTogetherSongOnce();
     }
@@ -2882,6 +3470,10 @@ async function speakCurrentSongToUser() {
     if (!contact) {
         throw new Error('请先读取并选择一个网易云私信联系人');
     }
+    const targetContactId = String(contact.id);
+    const historySnapshot = state.messageHistoryContactId === targetContactId
+        ? state.messageHistory.slice(-8)
+        : [];
     const includeLyrics = privateGenerationLyricsEnabled();
     const songDetails = includeLyrics
         ? await songContextForGeneration(song, { maxLyricChars: 6000 })
@@ -2892,10 +3484,11 @@ async function speakCurrentSongToUser() {
                 '本次私信生成未启用歌词参考。不要引用或编造歌词。',
             ].filter(Boolean).join('\n'),
         };
-    const recentConversation = state.messageHistory
-        .slice(-8)
+    const userSpeaker = activeUserName();
+    const charSpeaker = activeCharacterName();
+    const recentConversation = historySnapshot
         .map(message => {
-            const speaker = message.sender === 'contact' ? '{{user}}' : '{{char}}';
+            const speaker = message.sender === 'contact' ? userSpeaker : charSpeaker;
             return `${speaker}：${truncateGeneratedText(message.text, 180).replace(/\n+/g, ' ')}`;
         })
         .join('\n');
@@ -2911,6 +3504,10 @@ async function speakCurrentSongToUser() {
         responseLength: 160,
         task: 'private',
     });
+    assertSameAccount(startEpoch, startAccountId);
+    if (String(state.selectedMessageContactId) !== targetContactId) {
+        throw new Error('生成期间私信联系人已切换，已取消自动发送以避免发错对象');
+    }
     const content = truncateGeneratedText(reply, SPEAK_SONG_CHAR_LIMIT)
         .replace(/^[“”"'「」]+|[“”"'「」]+$/g, '')
         .replace(/\s+/g, ' ')
@@ -2919,9 +3516,10 @@ async function speakCurrentSongToUser() {
         throw new Error(`${activeCharacterName()} 没有生成可发送的听歌短句`);
     }
     state.generatedTogetherReplies = [{ text: content, status: 'pending' }];
+    state.generatedTogetherReplyContactId = targetContactId;
     renderTogetherReplyLog();
     try {
-        await sendCharacterPrivateMessage(content, contact.id);
+        await sendCharacterPrivateMessage(content, targetContactId);
         state.generatedTogetherReplies[0].status = 'sent';
         renderTogetherReplyLog();
         setText('nmcnativeCharComment', `${activeCharacterName()} 已私信：${content}`);
@@ -2954,6 +3552,12 @@ async function resendGeneratedTogetherMessage() {
     }
     if (!contact) {
         throw new Error('请先选择要发送到的网易云私信联系人');
+    }
+    if (
+        state.generatedTogetherReplyContactId
+        && String(contact.id) !== state.generatedTogetherReplyContactId
+    ) {
+        throw new Error('最近生成的内容属于其他联系人，请重新生成后再发送');
     }
     const characterName = activeCharacterName();
     const content = truncateGeneratedText(messages.join('\n\n'), 500);
@@ -3061,9 +3665,7 @@ function renderRoomPlaylistChoices() {
         row.classList.toggle('current', current);
         row.setAttribute('aria-selected', String(selected));
 
-        const number = document.createElement('span');
-        number.className = 'nmcnative-track-number';
-        number.textContent = String(index + 1).padStart(2, '0');
+        const number = createTrackNumberSlot(index);
         const body = document.createElement('span');
         body.className = 'nmcnative-track-body';
         const name = document.createElement('span');
@@ -3074,13 +3676,13 @@ function renderRoomPlaylistChoices() {
         meta.textContent = [
             song.artist || '未知歌手',
             song.album || '',
-            formatTrackDuration(song.duration),
         ].filter(Boolean).join(' · ');
         const stateLabel = document.createElement('span');
         stateLabel.className = 'nmcnative-track-state';
+        const durationText = formatTrackDuration(song.duration);
         stateLabel.textContent = current
-            ? '当前'
-            : selected ? '已选' : '选择';
+            ? (durationText || '当前')
+            : selected ? '已选' : durationText;
         body.append(name, meta);
         row.append(number, body, stateLabel);
         row.addEventListener('click', () => {
@@ -3088,13 +3690,15 @@ function renderRoomPlaylistChoices() {
             list.querySelectorAll('.nmcnative-track-choice').forEach(item => {
                 const isSelected = item.dataset.songId === String(song.id);
                 const isCurrent = item.dataset.songId === state.roomPlaylistCurrentId;
+                const itemSong = state.roomPlaylist.find(entry => String(entry.id) === item.dataset.songId);
+                const itemDuration = formatTrackDuration(itemSong?.duration);
                 item.classList.toggle('selected', isSelected);
                 item.setAttribute('aria-selected', String(isSelected));
                 const itemState = item.querySelector('.nmcnative-track-state');
                 if (itemState) {
                     itemState.textContent = isCurrent
-                        ? '当前'
-                        : isSelected ? '已选' : '选择';
+                        ? (itemDuration || '当前')
+                        : isSelected ? '已选' : itemDuration;
                 }
             });
         });
@@ -3247,6 +3851,8 @@ function assertSongCommentAvailable(songId) {
 }
 
 async function characterCommentOnSong() {
+    const startEpoch = state.accountEpoch;
+    const startAccountId = state.activeAccountId;
     const songId = currentCommentSongId();
     if (!songId) {
         throw new Error('请先搜索、选择或播放歌曲');
@@ -3263,6 +3869,7 @@ async function characterCommentOnSong() {
         renderPrompt('songComment', { songContext: songDetails.text, limit: SONG_COMMENT_CHAR_LIMIT }),
         { candidateGuard: false, responseLength: 220, task: 'comment' },
     );
+    assertSameAccount(startEpoch, startAccountId);
     const content = await postSongComment(songId, generated);
     setText('nmcnativeGeneratedComment', content);
     setMessage(`${activeCharacterName()} 评论已发布：${content}`, 'success');
@@ -3308,6 +3915,8 @@ async function toolAddSongToRoom(args = {}) {
 }
 
 async function toolCommentSong(args = {}) {
+    const startEpoch = state.accountEpoch;
+    const startAccountId = state.activeAccountId;
     const song = args.songId
         ? await resolveSongForTool({ songId: args.songId })
         : selectedPlayerSong();
@@ -3323,6 +3932,7 @@ async function toolCommentSong(args = {}) {
             { candidateGuard: false, responseLength: 220, task: 'comment' },
         );
     }
+    assertSameAccount(startEpoch, startAccountId);
     const posted = await postSongComment(song.id, content);
     setText('nmcnativeGeneratedComment', posted);
     return { ok: true, songId: String(song.id), content: posted };
@@ -3541,7 +4151,7 @@ async function refreshNativeServiceState({ start = false } = {}) {
         return;
     }
     if (mode !== 'native') {
-        status.textContent = '当前创建方式：本地逆向';
+        status.textContent = '当前模式：免客户端直接用（推荐）';
         status.dataset.kind = 'local';
         return;
     }
@@ -3626,8 +4236,8 @@ async function pollTogetherSongOnce() {
 }
 
 function panelVisible() {
-    const panel = element('netease-music-companion-native');
-    return Boolean(panel && panel.offsetParent !== null);
+    const core = element('nmcnativeAppCore');
+    return Boolean(core && core.getClientRects().length > 0);
 }
 
 function startTogetherPolling({ pollNow = true } = {}) {
@@ -4100,10 +4710,13 @@ async function buildSelection({ existingPlaylistTracks = [] } = {}) {
 }
 
 async function runCreateFlow() {
+    const startEpoch = state.accountEpoch;
+    const startAccountId = state.activeAccountId;
     const plan = await generatePersonaPlan({ withName: true });
     if (!plan.playlistName) {
         plan.playlistName = `${activeCharacterName()}的歌单`;
     }
+    assertSameAccount(startEpoch, startAccountId);
     setConnectionState('正在搜索候选歌曲...', 'loading');
     const candidates = await searchCandidates(plan.keywords);
     if (candidates.length === 0) {
@@ -4117,6 +4730,7 @@ async function runCreateFlow() {
         return;
     }
 
+    assertSameAccount(startEpoch, startAccountId);
     setConnectionState('正在创建歌单并添加歌曲...', 'loading');
     const created = await api('/create-playlist-with-tracks', {
         method: 'POST',
@@ -4176,9 +4790,12 @@ function upsertPlaylistLocally(playlist, trackCount) {
 }
 
 async function runAddToCurrentFlow() {
+    const startEpoch = state.accountEpoch;
+    const startAccountId = state.activeAccountId;
     if (!state.currentPlaylist?.id) {
         throw new Error('当前没有歌单，请先点击「新建歌单」');
     }
+    const targetPlaylistName = state.currentPlaylist.name;
     setConnectionState('正在读取目标歌单现有歌曲...', 'loading');
     const existingPlaylistTracks = await loadCurrentPlaylistTracksForSelection();
     const { selected, skippedExisting } = await buildSelection({ existingPlaylistTracks });
@@ -4189,16 +4806,17 @@ async function runAddToCurrentFlow() {
         );
         return;
     }
+    assertSameAccount(startEpoch, startAccountId);
     const added = await api('/add-tracks', {
         method: 'POST',
         body: { track_ids: selected.map(item => item.id) },
     });
     renderOperationResult({
         title: '已添加歌曲到当前歌单',
-        playlistName: state.currentPlaylist.name,
+        playlistName: targetPlaylistName,
         selected,
         added: Number(added.added) || 0,
-        skipped: Number(added.skipped) + Number(skippedExisting || 0),
+        skipped: (Number(added.skipped) || 0) + Number(skippedExisting || 0),
         message: added.message || '',
     });
 }
@@ -4211,6 +4829,7 @@ async function switchAccount() {
     if (state.togetherEnabled && state.inTogetherRoom) {
         setMessage('切换账号将离开当前一起听房间。', 'info');
     }
+    state.accountEpoch += 1;
     await api('/switch-account', { method: 'POST', body: { accountId } });
     closeQrPanel();
     stopTogetherPolling();
@@ -4239,1394 +4858,2034 @@ function injectStyles() {
     const style = document.createElement('style');
     style.id = 'nmcnativeStyles';
     style.textContent = `
-        #netease-music-companion-native {
-            margin: 10px 0 16px;
-            padding: 12px;
-            border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 42%, transparent);
-            border-radius: 14px;
-            background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 62%, transparent);
-            box-shadow: inset 0 1px 0 color-mix(in srgb, white 7%, transparent);
+        /* ==========================================================================
+           1. SillyTavern Extensions Panel (#extensions_settings) — Unified Native Style
+           ========================================================================== */
+        #netease-music-companion-native [hidden],
+        .nmcnative-app-core [hidden],
+        .nmcnative-floating-window[hidden],
+        .nmcnative-floating-window [hidden],
+        .nmcnative-floating-ball[hidden],
+        .nmcnative-floating-ball [hidden],
+        .nmcnative-floating-lyrics[hidden],
+        .nmcnative-floating-lyrics [hidden] {
+            display: none !important;
         }
-        #netease-music-companion-native .inline-drawer-header {
+
+        #netease-music-companion-native .nmcnative-st-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin: 6px 0 8px;
+        }
+        #netease-music-companion-native #nmcnativeOpenFloatingBtn {
+            margin: 0;
+            width: auto;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        #netease-music-companion-native .nmcnative-st-status {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-size: .85em;
+            opacity: .85;
+        }
+        #netease-music-companion-native .nmcnative-st-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: rgba(150, 150, 160, .5);
+            display: inline-block;
+        }
+        #netease-music-companion-native .nmcnative-st-dot[data-online="true"] {
+            background: #34c759;
+        }
+        #netease-music-companion-native .nmcnative-st-checks {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            margin: 4px 0 6px;
+        }
+        #netease-music-companion-native .nmcnative-st-docked-notice {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin: 8px 0 4px;
+            padding: 7px 10px;
+            border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 128, .35));
+            border-radius: 6px;
+            font-size: .88em;
+            opacity: .9;
+        }
+        #netease-music-companion-native #nmcnativeDockBackBtn {
+            margin: 0;
+            width: auto;
+            padding: 3px 10px;
+            font-size: .9em;
+        }
+
+        /* Inline Docked Mode inside #extensions_settings inherits SillyTavern's SmartTheme */
+        #netease-music-companion-native .nmcnative-app-core {
+            --nmc-ink: var(--SmartThemeBodyColor, #dcdce2);
+            --nmc-ink-fg: var(--SmartThemeBlurTintColor, #191a1f);
+            --nmc-ink-hover: var(--SmartThemeBodyColor, #ffffff);
+            --nmc-sub: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdce2) 70%, transparent);
+            --nmc-muted: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdce2) 48%, transparent);
+            --nmc-rose: var(--SmartThemeQuoteColor, #fa233b);
+            --nmc-rose-soft: color-mix(in srgb, var(--SmartThemeQuoteColor, #fa233b) 14%, transparent);
+            --nmc-hero-glow: transparent;
+            --nmc-green: #34c759;
+            --nmc-amber: #ff9f0a;
+            --nmc-danger: #ff453a;
+            --nmc-ok-text: #4cd964;
+            --nmc-warn-text: #ffb340;
+            --nmc-err-text: #ff6961;
+            --nmc-tabbar-bg: transparent;
+            --nmc-tab-idle: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdce2) 56%, transparent);
+            --nmc-fill: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdce2) 10%, transparent);
+            --nmc-fill-hover: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdce2) 16%, transparent);
+            --nmc-subtle: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdce2) 6%, transparent);
+            --nmc-elevated: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdce2) 14%, var(--SmartThemeBlurTintColor, #22232a));
+            --nmc-focus-bg: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdce2) 12%, transparent);
+            --nmc-focus-border: var(--SmartThemeBorderColor, rgba(160, 160, 175, .45));
+            --nmc-focus-ring: transparent;
+            --nmc-ring-gap: var(--SmartThemeBlurTintColor, #1e1f26);
+            --nmc-placeholder-art: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdce2) 10%, transparent);
+            --nmc-placeholder-fg: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdce2) 45%, transparent);
+            --nmc-seek-fill: var(--SmartThemeBodyColor, #dcdce2);
+            --nmc-seek-track: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdce2) 18%, transparent);
+            --nmc-seek-track-hover: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdce2) 26%, transparent);
+            --nmc-lyric-dim: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdce2) 34%, transparent);
+            --nmc-avatar-bg: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdce2) 14%, transparent);
+            --nmc-dot-offline: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdce2) 30%, transparent);
+            --nmc-hairline: color-mix(in srgb, var(--SmartThemeBorderColor, #666) 35%, transparent);
+            --nmc-hairline-strong: color-mix(in srgb, var(--SmartThemeBorderColor, #666) 50%, transparent);
+            color: var(--nmc-ink);
+        }
+        #netease-music-companion-native .nmcnative-app-core .nmcnative-viewport {
+            padding: 8px 2px 10px;
+        }
+        #netease-music-companion-native .nmcnative-app-core .nmcnative-tabbar {
+            backdrop-filter: none;
+            -webkit-backdrop-filter: none;
+            padding: 6px 0 2px;
+        }
+
+        /* ==========================================================================
+           2. Beautified Apple Music Floating Window (Light & Dark Frosted Glass)
+           ========================================================================== */
+        .nmcnative-floating-window {
+            color-scheme: light;
+            --nmc-ink: #1d1d1f;
+            --nmc-ink-fg: #ffffff;
+            --nmc-ink-hover: #323236;
+            --nmc-sub: #86868b;
+            --nmc-muted: #aeaeb2;
+            --nmc-rose: #fa233b;
+            --nmc-rose-soft: rgba(250, 35, 59, .075);
+            --nmc-hero-glow: rgba(250, 35, 59, .06);
+            --nmc-green: #34c759;
+            --nmc-amber: #ff9500;
+            --nmc-danger: #ff3b30;
+            --nmc-ok-text: #177a32;
+            --nmc-warn-text: #9e5800;
+            --nmc-err-text: #c92a20;
+            --nmc-canvas: rgba(255, 255, 255, .94);
+            --nmc-shell-border: rgba(15, 23, 42, .08);
+            --nmc-shell-shadow:
+                0 28px 68px -14px rgba(15, 23, 42, .24),
+                0 4px 16px rgba(15, 23, 42, .08);
+            --nmc-header-bg: rgba(255, 255, 255, .76);
+            --nmc-tabbar-bg: rgba(249, 249, 251, .9);
+            --nmc-tab-idle: #8e8e93;
+            --nmc-fill: #f2f2f7;
+            --nmc-fill-hover: #e7e7ee;
+            --nmc-subtle: #f8f8fa;
+            --nmc-elevated: #ffffff;
+            --nmc-focus-bg: #ffffff;
+            --nmc-focus-border: rgba(29, 29, 31, .22);
+            --nmc-focus-ring: rgba(29, 29, 31, .05);
+            --nmc-ring-gap: #ffffff;
+            --nmc-placeholder-art: linear-gradient(145deg, #f2f2f7 0%, #e4e4ec 100%);
+            --nmc-placeholder-fg: #b4b4be;
+            --nmc-seek-fill: #86868b;
+            --nmc-seek-track: #e5e5ea;
+            --nmc-seek-track-hover: #dcdce2;
+            --nmc-lyric-dim: #c2c2c8;
+            --nmc-avatar-bg: #e5e5ea;
+            --nmc-dot-offline: #d1d1d6;
+            --nmc-hairline: rgba(60, 60, 67, .09);
+            --nmc-hairline-strong: rgba(60, 60, 67, .14);
+            --nmc-font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+            position: fixed;
+            top: 62px;
+            right: 22px;
+            z-index: 9998;
+            width: min(392px, calc(100vw - 20px));
+            max-height: min(80vh, 690px);
+            display: flex;
+            flex-direction: column;
+            border: 1px solid var(--nmc-shell-border);
+            border-radius: 24px;
+            background: var(--nmc-canvas);
+            backdrop-filter: blur(30px) saturate(185%);
+            -webkit-backdrop-filter: blur(30px) saturate(185%);
+            box-shadow: var(--nmc-shell-shadow);
+            font-family: var(--nmc-font);
+            color: var(--nmc-ink);
+            overflow: hidden;
+            -webkit-font-smoothing: antialiased;
+            animation: nmcnative-win-pop .2s cubic-bezier(.22, 1, .36, 1);
+            transition: background .22s ease, border-color .22s ease, box-shadow .22s ease;
+        }
+        @keyframes nmcnative-win-pop {
+            from { opacity: 0; transform: translateY(8px) scale(.98); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+
+        .nmcnative-floating-window[data-nmc-theme="dark"] {
+            color-scheme: dark;
+            --nmc-ink: #f5f5f7;
+            --nmc-ink-fg: #151517;
+            --nmc-ink-hover: #e1e1e6;
+            --nmc-sub: #98989f;
+            --nmc-muted: #66666c;
+            --nmc-rose: #ff375f;
+            --nmc-rose-soft: rgba(255, 55, 95, .13);
+            --nmc-hero-glow: rgba(255, 55, 95, .09);
+            --nmc-green: #30d158;
+            --nmc-amber: #ff9f0a;
+            --nmc-danger: #ff453a;
+            --nmc-ok-text: #4cd964;
+            --nmc-warn-text: #ffb340;
+            --nmc-err-text: #ff6961;
+            --nmc-canvas: rgba(26, 26, 29, .94);
+            --nmc-shell-border: rgba(255, 255, 255, .09);
+            --nmc-shell-shadow:
+                0 32px 76px -14px rgba(0, 0, 0, .7),
+                0 4px 18px rgba(0, 0, 0, .36);
+            --nmc-header-bg: rgba(30, 30, 34, .76);
+            --nmc-tabbar-bg: rgba(22, 22, 25, .9);
+            --nmc-tab-idle: #7c7c82;
+            --nmc-fill: rgba(255, 255, 255, .085);
+            --nmc-fill-hover: rgba(255, 255, 255, .135);
+            --nmc-subtle: rgba(255, 255, 255, .045);
+            --nmc-elevated: #2c2c31;
+            --nmc-focus-bg: rgba(255, 255, 255, .11);
+            --nmc-focus-border: rgba(255, 255, 255, .24);
+            --nmc-focus-ring: rgba(255, 255, 255, .06);
+            --nmc-ring-gap: #1a1a1d;
+            --nmc-placeholder-art: linear-gradient(145deg, #2c2c31 0%, #202024 100%);
+            --nmc-placeholder-fg: #66666e;
+            --nmc-seek-fill: #98989f;
+            --nmc-seek-track: rgba(255, 255, 255, .14);
+            --nmc-seek-track-hover: rgba(255, 255, 255, .21);
+            --nmc-lyric-dim: rgba(255, 255, 255, .28);
+            --nmc-avatar-bg: rgba(255, 255, 255, .12);
+            --nmc-dot-offline: rgba(255, 255, 255, .24);
+            --nmc-hairline: rgba(255, 255, 255, .08);
+            --nmc-hairline-strong: rgba(255, 255, 255, .12);
+        }
+
+        /* Floating Window Titlebar */
+        .nmcnative-floating-window .nmcnative-win-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 12px 14px 12px 18px;
+            background: var(--nmc-header-bg);
+            border-bottom: 0.5px solid var(--nmc-hairline);
+            cursor: grab;
+            user-select: none;
+            flex-shrink: 0;
+        }
+        .nmcnative-floating-window.nmcnative-win-dragging .nmcnative-win-bar {
+            cursor: grabbing;
+        }
+        .nmcnative-floating-window .nmcnative-brand {
+            display: flex;
+            align-items: baseline;
+            gap: 7px;
+            min-width: 0;
+        }
+        .nmcnative-floating-window h3 {
+            margin: 0;
+            font-size: 1.05rem;
+            font-weight: 700;
+            letter-spacing: -0.025em;
+            color: var(--nmc-ink);
+            line-height: 1.2;
+        }
+        .nmcnative-floating-window .nmcnative-brand-sub {
+            font-size: .73rem;
+            font-weight: 500;
+            color: var(--nmc-sub);
+        }
+        .nmcnative-floating-window .nmcnative-header-tail {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex-shrink: 0;
+        }
+        .nmcnative-floating-window .nmcnative-status-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 999px;
+            background: var(--nmc-dot-offline);
+            flex-shrink: 0;
+        }
+        .nmcnative-floating-window .nmcnative-status-dot[data-online="true"] {
+            background: var(--nmc-green);
+        }
+        .nmcnative-floating-window .nmcnative-header-status {
+            max-width: 106px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-size: .74rem;
+            font-weight: 500;
+            color: var(--nmc-sub);
+            margin-right: 2px;
+        }
+        .nmcnative-floating-window .nmcnative-header-status[data-online="true"] {
+            color: var(--nmc-ink);
+        }
+        .nmcnative-floating-window .nmcnative-theme-toggle,
+        .nmcnative-floating-window .nmcnative-win-close {
+            appearance: none;
+            outline: none;
+            width: 26px;
+            height: 26px;
+            min-height: 26px;
+            padding: 0;
+            border: none !important;
+            border-radius: 999px;
+            background: transparent !important;
+            color: var(--nmc-sub);
+            font-size: .76rem;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            transition: background .15s ease, color .15s ease, transform .12s ease;
+        }
+        .nmcnative-floating-window .nmcnative-win-close {
+            background: var(--nmc-fill) !important;
+            font-size: .78rem;
+        }
+        .nmcnative-floating-window .nmcnative-theme-toggle:hover,
+        .nmcnative-floating-window .nmcnative-win-close:hover {
+            background: var(--nmc-fill-hover) !important;
+            color: var(--nmc-ink);
+        }
+        .nmcnative-floating-window .nmcnative-win-body {
+            flex: 1;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+        }
+        .nmcnative-floating-window .nmcnative-app-core {
+            flex: 1;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+        }
+        .nmcnative-floating-window .nmcnative-viewport {
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            padding: 16px 18px 18px;
+        }
+        .nmcnative-floating-window .nmcnative-viewport::-webkit-scrollbar,
+        .nmcnative-floating-window .nmcnative-track-list::-webkit-scrollbar,
+        .nmcnative-floating-window .nmcnative-lyrics::-webkit-scrollbar,
+        .nmcnative-floating-window .nmcnative-chat-history::-webkit-scrollbar,
+        .nmcnative-floating-window .nmcnative-comments::-webkit-scrollbar {
+            width: 5px;
+        }
+        .nmcnative-floating-window .nmcnative-viewport::-webkit-scrollbar-track,
+        .nmcnative-floating-window .nmcnative-track-list::-webkit-scrollbar-track,
+        .nmcnative-floating-window .nmcnative-lyrics::-webkit-scrollbar-track,
+        .nmcnative-floating-window .nmcnative-chat-history::-webkit-scrollbar-track,
+        .nmcnative-floating-window .nmcnative-comments::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        .nmcnative-floating-window .nmcnative-viewport::-webkit-scrollbar-thumb,
+        .nmcnative-floating-window .nmcnative-track-list::-webkit-scrollbar-thumb,
+        .nmcnative-floating-window .nmcnative-lyrics::-webkit-scrollbar-thumb,
+        .nmcnative-floating-window .nmcnative-chat-history::-webkit-scrollbar-thumb,
+        .nmcnative-floating-window .nmcnative-comments::-webkit-scrollbar-thumb {
+            background: rgba(128, 128, 138, .25);
+            border-radius: 999px;
+        }
+        .nmcnative-floating-window .nmcnative-tabbar {
+            flex-shrink: 0;
+        }
+
+        /* ==========================================================================
+           3. Beautified Optional Mini Floating Capsule (#nmcnativeFloatingBall)
+           ========================================================================== */
+        .nmcnative-floating-ball,
+        .nmcnative-floating-ball * {
+            box-sizing: border-box;
+        }
+        .nmcnative-floating-ball {
+            position: fixed;
+            right: 20px;
+            bottom: 100px;
+            z-index: 9997;
+            height: 44px;
+            padding: 5px 8px 5px 6px;
+            border-radius: 999px;
+            border: 1px solid rgba(15, 23, 42, .09);
+            background: rgba(255, 255, 255, .9);
+            backdrop-filter: blur(24px) saturate(180%);
+            -webkit-backdrop-filter: blur(24px) saturate(180%);
+            box-shadow:
+                0 14px 34px -8px rgba(15, 23, 42, .22),
+                0 2px 8px rgba(15, 23, 42, .08);
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+            color: #1d1d1f;
+            user-select: none;
+            transition: box-shadow .2s ease, transform .18s ease, background .2s ease, border-color .2s ease;
+        }
+        .nmcnative-floating-ball[data-nmc-theme="dark"] {
+            border-color: rgba(255, 255, 255, .11);
+            background: rgba(26, 26, 30, .9);
+            box-shadow:
+                0 18px 40px -8px rgba(0, 0, 0, .62),
+                0 2px 10px rgba(0, 0, 0, .35);
+            color: #f5f5f7;
+        }
+        .nmcnative-floating-ball[data-window-open="true"] {
+            border-color: rgba(250, 35, 59, .38);
+        }
+        .nmcnative-floating-ball:hover {
+            transform: translateY(-1px);
+        }
+        .nmcnative-floating-ball.nmcnative-ball-dragging {
+            cursor: grabbing;
+            transform: scale(1.02);
+        }
+        .nmcnative-floating-ball .nmcnative-ball-main {
+            appearance: none;
+            outline: none;
+            border: 0;
+            padding: 0 6px 0 0;
+            background: transparent;
+            color: inherit;
+            font-family: inherit;
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            cursor: pointer;
+        }
+        .nmcnative-floating-ball .nmcnative-ball-cover {
+            width: 32px;
+            height: 32px;
+            border-radius: 999px;
+            overflow: hidden;
+            flex-shrink: 0;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            background: linear-gradient(145deg, #ff758c 0%, #fa233b 100%);
+            color: #ffffff;
+            font-size: .78rem;
+            box-shadow: 0 3px 8px rgba(250, 35, 59, .24);
+        }
+        .nmcnative-floating-ball .nmcnative-ball-cover img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+        }
+        .nmcnative-floating-ball[data-playing="true"] .nmcnative-ball-cover img {
+            animation: nmcnative-ball-spin 14s linear infinite;
+        }
+        @keyframes nmcnative-ball-spin {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
+        }
+        .nmcnative-floating-ball .nmcnative-ball-title {
+            max-width: 104px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-size: .77rem;
+            font-weight: 600;
+            letter-spacing: -0.01em;
+        }
+        .nmcnative-floating-ball .nmcnative-ball-eq {
+            display: none;
+            align-items: flex-end;
+            gap: 2px;
+            height: 11px;
+            margin-left: 1px;
+        }
+        .nmcnative-floating-ball[data-playing="true"] .nmcnative-ball-eq {
+            display: inline-flex;
+        }
+        .nmcnative-floating-ball .nmcnative-ball-eq i {
+            display: block;
+            width: 2px;
+            height: 9px;
+            border-radius: 2px;
+            background: #fa233b;
+            transform-origin: bottom;
+            animation: nmcnative-eq-bar .85s ease-in-out infinite alternate;
+        }
+        .nmcnative-floating-ball .nmcnative-ball-eq i:nth-child(2) {
+            animation-delay: .2s;
+            height: 11px;
+        }
+        .nmcnative-floating-ball .nmcnative-ball-eq i:nth-child(3) {
+            animation-delay: .4s;
+            height: 7px;
+        }
+        .nmcnative-floating-ball .nmcnative-ball-play {
+            appearance: none;
+            outline: none;
+            width: 28px;
+            height: 28px;
+            padding: 0;
+            border: 0;
+            border-radius: 999px;
+            background: rgba(120, 120, 128, .14);
+            color: inherit;
+            font-size: .68rem;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            transition: background .15s ease, transform .12s ease;
+        }
+        .nmcnative-floating-ball .nmcnative-ball-play:hover {
+            background: rgba(120, 120, 128, .24);
+        }
+
+        /* ==========================================================================
+           4. QR Bar Entry (Above Chat Input) & Magic Wand Menu Entry
+           ========================================================================== */
+        .nmcnative-qr-fallback-bar {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 5px;
+            width: 100%;
+            padding: 2px 0 4px;
+        }
+        #nmcnativeQrEntryBtn.nmcnative-qr-entry {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            white-space: nowrap;
+            cursor: pointer;
+        }
+        #nmcnativeQrEntryBtn.nmcnative-qr-entry[data-window-open="true"] {
+            border-color: var(--SmartThemeQuoteColor, #fa233b);
+        }
+        #nmcnativeQrEntryBtn .nmcnative-qr-live {
+            display: none;
+            width: 6px;
+            height: 6px;
+            border-radius: 999px;
+            background: #fa233b;
+        }
+        #nmcnativeQrEntryBtn[data-playing="true"] .nmcnative-qr-live {
+            display: inline-block;
+        }
+
+        /* ==========================================================================
+           5. Shared Core App Components (.nmcnative-app-core — Docked & Floating)
+           ========================================================================== */
+        .nmcnative-app-core *,
+        .nmcnative-app-core *::before,
+        .nmcnative-app-core *::after {
+            box-sizing: border-box;
+        }
+        .nmcnative-app-core .nmcnative-section {
+            display: none;
+        }
+        .nmcnative-app-core .nmcnative-section[data-active="true"] {
+            display: block;
+            animation: nmcnative-fade .18s ease-out;
+        }
+        @keyframes nmcnative-fade {
+            from { opacity: 0; transform: translateY(3px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        /* Bottom Translucent iOS Tab Bar */
+        .nmcnative-app-core .nmcnative-tabbar {
+            display: grid;
+            grid-template-columns: repeat(5, minmax(0, 1fr));
+            gap: 2px;
+            padding: 7px 10px 9px;
+            background: var(--nmc-tabbar-bg);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border-top: 0.5px solid var(--nmc-hairline-strong);
+        }
+        .nmcnative-app-core .nmcnative-tab-button {
+            appearance: none;
+            border: none !important;
+            background: transparent !important;
+            box-shadow: none !important;
+            border-radius: 10px;
+            min-height: 40px;
+            padding: 4px 2px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 3px;
+            color: var(--nmc-tab-idle);
+            font-size: .66rem;
+            font-weight: 500;
+            cursor: pointer;
+            transition: color .16s ease;
+        }
+        .nmcnative-app-core .nmcnative-tab-button i {
+            font-size: .92rem;
+            line-height: 1;
+        }
+        .nmcnative-app-core .nmcnative-tab-button:hover {
+            color: var(--nmc-ink);
+        }
+        .nmcnative-app-core .nmcnative-tab-button.active {
+            color: var(--nmc-rose);
+            font-weight: 600;
+        }
+
+        /* Logged-out Inline Strip & QR Login Sheet */
+        .nmcnative-app-core .nmcnative-onboarding {
             display: flex;
             align-items: center;
             justify-content: space-between;
             gap: 12px;
-            padding: 3px 0;
+            padding: 12px 14px;
+            margin-bottom: 14px;
+            border-radius: 14px;
+            background: var(--nmc-subtle);
         }
-        #netease-music-companion-native .nmcnative-header-copy {
+        .nmcnative-app-core .nmcnative-onboarding-copy {
             min-width: 0;
         }
-        #netease-music-companion-native .nmcnative-header-tail {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            flex: 0 0 auto;
+        .nmcnative-app-core .nmcnative-onboarding-title {
+            margin: 0;
+            font-size: .84rem;
+            font-weight: 600;
+            color: var(--nmc-ink);
         }
-        #netease-music-companion-native .nmcnative-title-row {
-            display: flex;
-            align-items: center;
-            gap: 7px;
+        .nmcnative-app-core .nmcnative-onboarding-desc {
+            margin: 2px 0 0;
+            font-size: .73rem;
+            color: var(--nmc-sub);
         }
-        #netease-music-companion-native .nmcnative-header-badge {
-            padding: 1px 6px;
-            border: 1px solid color-mix(in srgb, var(--SmartThemeQuoteColor) 36%, transparent);
-            border-radius: 999px;
-            color: color-mix(in srgb, var(--SmartThemeQuoteColor) 74%, var(--SmartThemeBodyColor));
-            font-size: .66rem;
-            font-weight: 700;
-            letter-spacing: .04em;
+        .nmcnative-app-core .nmcnative-qr {
+            margin-bottom: 16px;
+            padding: 18px 16px;
+            border-radius: 18px;
+            background: var(--nmc-subtle);
+            text-align: center;
+        }
+        .nmcnative-app-core .nmcnative-qr strong {
+            display: block;
+            font-size: .9rem;
+            font-weight: 600;
+            color: var(--nmc-ink);
+        }
+        .nmcnative-app-core .nmcnative-qr img {
+            display: block;
+            width: 164px;
+            height: 164px;
+            margin: 12px auto 10px;
+            padding: 8px;
+            border-radius: 16px;
+            background: #ffffff;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, .12);
+        }
+
+        /* Operation Status Banner */
+        .nmcnative-app-core .nmcnative-message {
+            margin: 0 0 12px;
+            padding: 9px 12px;
+            border-radius: 12px;
+            background: var(--nmc-fill);
+            color: var(--nmc-ink);
+            font-size: .77rem;
             line-height: 1.45;
         }
-        #netease-music-companion-native .inline-drawer-content {
-            padding-top: 9px;
+        .nmcnative-app-core .nmcnative-message:empty {
+            display: none;
         }
-        #netease-music-companion-native .nmcnative-first-section {
-            margin-top: 0;
+        .nmcnative-app-core .nmcnative-message-success {
+            background: rgba(52, 199, 89, .14);
+            color: var(--nmc-ok-text);
         }
-        #netease-music-companion-native h3 {
-            margin: 0;
-            color: var(--SmartThemeBodyColor);
-            font-size: 1.05rem;
-            line-height: 1.25;
-            overflow-wrap: anywhere;
+        .nmcnative-app-core .nmcnative-message-error {
+            background: rgba(255, 59, 48, .14);
+            color: var(--nmc-err-text);
         }
-        #netease-music-companion-native .nmcnative-kicker {
-            margin: 2px 0 0;
-            opacity: .72;
-            font-size: .82rem;
+        .nmcnative-app-core .nmcnative-result-title {
+            font-weight: 600;
+            margin-bottom: 2px;
         }
-        #netease-music-companion-native .nmcnative-status-dot {
-            width: 9px;
-            height: 9px;
-            border-radius: 50%;
-            background: #8c8c8c;
-            box-shadow: 0 0 0 4px rgba(140,140,140,.12);
+        .nmcnative-app-core .nmcnative-result-list {
+            margin: 6px 0 0;
+            padding-left: 16px;
         }
-        #netease-music-companion-native .nmcnative-status-dot[data-online="true"] {
-            background: #45b36b;
-            box-shadow: 0 0 0 4px rgba(69,179,107,.14);
+        .nmcnative-app-core .nmcnative-result-list li + li {
+            margin-top: 2px;
         }
-        #netease-music-companion-native .nmcnative-section {
-            margin-top: 10px;
-            padding-top: 10px;
-            border-top: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 34%, transparent);
+
+        /* Now Playing Showcase */
+        .nmcnative-app-core .nmcnative-now-playing {
+            position: relative;
+            padding: 6px 0 16px;
+            text-align: center;
+            background: radial-gradient(58% 46% at 50% 26%, var(--nmc-hero-glow) 0%, transparent 100%);
         }
-        #netease-music-companion-native .nmcnative-section:first-of-type {
-            border-top: 0;
-            padding-top: 0;
+        .nmcnative-app-core .nmcnative-artwork-stage {
+            display: flex;
+            justify-content: center;
+            margin-bottom: 14px;
         }
-        #netease-music-companion-native .nmcnative-section-title {
-            margin: 0 0 9px;
-            font-size: .9rem;
-            font-weight: 700;
-            letter-spacing: .01em;
-        }
-        #netease-music-companion-native .nmcnative-subsection-title {
-            margin: 13px 0 7px;
-            padding-top: 11px;
-            border-top: 1px dashed color-mix(in srgb, var(--SmartThemeBorderColor) 38%, transparent);
-            font-size: .82rem;
-            font-weight: 650;
-            opacity: .86;
-        }
-        #netease-music-companion-native .nmcnative-toggle-grid {
-            display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 6px;
-            margin-bottom: 10px;
-        }
-        #netease-music-companion-native .nmcnative-toggle {
+        .nmcnative-app-core .nmcnative-disc {
+            width: 140px;
+            height: 140px;
+            border-radius: 20px;
+            overflow: hidden;
             display: flex;
             align-items: center;
-            gap: 7px;
-            padding: 6px 8px;
-            border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 42%, transparent);
-            border-radius: 8px;
-            font-size: .8rem;
-            background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 62%, transparent);
+            justify-content: center;
+            background: var(--nmc-placeholder-art);
+            color: var(--nmc-placeholder-fg);
+            font-size: 2.05rem;
+            transform: scale(0.95);
+            box-shadow:
+                0 12px 26px -8px rgba(0, 0, 0, .18),
+                0 2px 6px rgba(0, 0, 0, .08);
+            transition:
+                transform .45s cubic-bezier(.22, 1, .36, 1),
+                box-shadow .45s cubic-bezier(.22, 1, .36, 1);
         }
-        #netease-music-companion-native .nmcnative-toggle-wide {
-            grid-column: 1 / -1;
+        .nmcnative-app-core .nmcnative-now-playing[data-playing="true"] .nmcnative-disc {
+            transform: scale(1);
+            box-shadow:
+                0 22px 44px -12px rgba(0, 0, 0, .34),
+                0 6px 14px rgba(0, 0, 0, .14);
         }
-        #netease-music-companion-native input[type="checkbox"] {
-            width: auto;
+        .nmcnative-app-core .nmcnative-cover-img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+        }
+        .nmcnative-app-core .nmcnative-hero-copy {
+            max-width: 92%;
+            margin: 0 auto 12px;
+        }
+        .nmcnative-app-core .nmcnative-song-title {
             margin: 0;
-            flex: 0 0 auto;
+            font-size: 1.06rem;
+            font-weight: 700;
+            letter-spacing: -0.02em;
+            color: var(--nmc-ink);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
-        #netease-music-companion-native .nmcnative-tabs {
-            position: sticky;
-            top: 0;
-            z-index: 2;
-            display: grid;
-            grid-template-columns: repeat(5, minmax(0, 1fr));
-            gap: 3px;
-            margin: 0 0 10px;
-            padding: 3px;
-            border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 32%, transparent);
-            border-radius: 11px;
-            background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 92%, transparent);
-            backdrop-filter: blur(10px);
-        }
-        #netease-music-companion-native .nmcnative-tab-button {
-            min-height: 31px;
-            padding: 5px 6px;
-            border-color: transparent;
-            border-radius: 8px;
-            background: transparent;
+        .nmcnative-app-core .nmcnative-song-artist {
+            margin: 3px 0 0;
             font-size: .8rem;
+            font-weight: 400;
+            color: var(--nmc-sub);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
-        #netease-music-companion-native .nmcnative-tab-button.active {
-            border-color: color-mix(in srgb, var(--SmartThemeQuoteColor) 28%, transparent);
-            background: color-mix(in srgb, var(--SmartThemeQuoteColor) 16%, var(--SmartThemeBlurTintColor));
+
+        /* Slim Apple Music Scrubber */
+        .nmcnative-app-core .nmcnative-seek-row {
+            margin: 0 4px 10px;
+        }
+        .nmcnative-app-core #nmcnativePlayerSeek {
+            --nmc-progress: 0%;
+            -webkit-appearance: none;
+            appearance: none;
+            width: 100%;
+            height: 4px;
+            margin: 6px 0 5px;
+            padding: 0;
+            border: 0;
+            border-radius: 999px;
+            background: linear-gradient(
+                90deg,
+                var(--nmc-seek-fill) 0%,
+                var(--nmc-seek-fill) var(--nmc-progress),
+                var(--nmc-seek-track) var(--nmc-progress),
+                var(--nmc-seek-track) 100%
+            );
+            cursor: pointer;
+            transition: height .15s ease;
+        }
+        .nmcnative-app-core #nmcnativePlayerSeek:hover:not(:disabled) {
+            height: 6px;
+            background: linear-gradient(
+                90deg,
+                var(--nmc-ink) 0%,
+                var(--nmc-ink) var(--nmc-progress),
+                var(--nmc-seek-track-hover) var(--nmc-progress),
+                var(--nmc-seek-track-hover) 100%
+            );
+        }
+        .nmcnative-app-core #nmcnativePlayerSeek:disabled {
+            opacity: .5;
+            cursor: default;
+        }
+        .nmcnative-app-core #nmcnativePlayerSeek::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: var(--nmc-seek-fill);
+            border: 0;
+            transition: transform .15s ease, background .15s ease;
+        }
+        .nmcnative-app-core #nmcnativePlayerSeek:hover:not(:disabled)::-webkit-slider-thumb {
+            background: var(--nmc-ink);
+            transform: scale(1.45);
+        }
+        .nmcnative-app-core #nmcnativePlayerSeek::-moz-range-thumb {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: var(--nmc-seek-fill);
+            border: 0;
+        }
+        .nmcnative-app-core .nmcnative-time-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .nmcnative-app-core .nmcnative-player-time {
+            font-size: .68rem;
+            font-weight: 500;
+            color: var(--nmc-muted);
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* Airy Transport Controls */
+        .nmcnative-app-core .nmcnative-transport-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 2px 6px 0;
+        }
+        .nmcnative-app-core .nmcnative-transport {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 22px;
+        }
+        .nmcnative-app-core .nmcnative-icon-button {
+            appearance: none;
+            width: 36px;
+            height: 36px;
+            min-height: 36px;
+            padding: 0;
+            border: none !important;
+            border-radius: 999px;
+            background: transparent !important;
+            color: var(--nmc-ink);
+            font-size: 1.12rem;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            transition: background .15s ease, transform .12s ease;
+        }
+        .nmcnative-app-core .nmcnative-icon-button:hover:not(:disabled) {
+            background: var(--nmc-fill) !important;
+        }
+        .nmcnative-app-core .nmcnative-icon-button:active:not(:disabled) {
+            transform: scale(0.92);
+        }
+        .nmcnative-app-core .nmcnative-play-button {
+            appearance: none;
+            width: 50px;
+            height: 50px;
+            min-height: 50px;
+            padding: 0;
+            border: none !important;
+            border-radius: 999px;
+            background: var(--nmc-ink) !important;
+            color: var(--nmc-ink-fg) !important;
+            font-size: 1.05rem;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 8px 20px -4px rgba(0, 0, 0, .24);
+            cursor: pointer;
+            transition: transform .14s ease, box-shadow .18s ease, opacity .18s ease;
+        }
+        .nmcnative-app-core .nmcnative-play-button.nmcnative-play-sm {
+            width: 42px;
+            height: 42px;
+            min-height: 42px;
+            font-size: .95rem;
+        }
+        .nmcnative-app-core .nmcnative-play-button .fa-play {
+            margin-left: 2px;
+        }
+        .nmcnative-app-core .nmcnative-play-button:hover:not(:disabled) {
+            transform: scale(1.05);
+            box-shadow: 0 10px 24px -4px rgba(0, 0, 0, .3);
+        }
+        .nmcnative-app-core .nmcnative-play-button:active:not(:disabled) {
+            transform: scale(0.96);
+        }
+        .nmcnative-app-core #nmcnativeTogetherToggle[data-paused="true"] .fa-pause,
+        .nmcnative-app-core #nmcnativeTogetherToggle:not([data-paused="true"]) .fa-play {
+            display: none;
+        }
+        .nmcnative-app-core .nmcnative-mini-toggle {
+            appearance: none;
+            width: 28px;
+            height: 28px;
+            min-height: 28px;
+            padding: 0;
+            border: none !important;
+            border-radius: 8px;
+            background: transparent !important;
+            color: var(--nmc-muted);
+            font-size: .72rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background .15s ease, color .15s ease;
+        }
+        .nmcnative-app-core .nmcnative-mini-toggle:hover,
+        .nmcnative-app-core .nmcnative-mini-toggle[aria-pressed="true"] {
+            background: var(--nmc-fill) !important;
+            color: var(--nmc-ink);
+        }
+        .nmcnative-app-core .nmcnative-mini-toggle.nmcnative-chip-muted {
+            opacity: .42;
+        }
+        .nmcnative-app-core .nmcnative-together-sync-wrap {
+            margin-top: 8px;
+        }
+        .nmcnative-app-core .nmcnative-together-sync-wrap:has(button[hidden]) {
+            display: none;
+        }
+
+        /* Editorial Synced Lyrics */
+        .nmcnative-app-core .nmcnative-lyrics {
+            max-height: 152px;
+            overflow-y: auto;
+            margin: 0 0 18px;
+            padding: 10px 12px;
+            border-radius: 16px;
+            background: var(--nmc-subtle);
+            scroll-behavior: smooth;
+        }
+        .nmcnative-app-core .nmcnative-lyrics-empty {
+            margin: 0;
+            padding: 10px 4px;
+            text-align: center;
+            color: var(--nmc-muted);
+            font-size: .78rem;
+        }
+        .nmcnative-app-core .nmcnative-lyric-line {
+            appearance: none;
+            display: block;
+            width: 100%;
+            margin: 0;
+            padding: 6px 6px;
+            border: none !important;
+            border-radius: 8px;
+            background: transparent !important;
+            text-align: left;
+            color: var(--nmc-lyric-dim);
+            cursor: pointer;
+            transition: color .22s ease;
+        }
+        .nmcnative-app-core .nmcnative-lyric-line:hover {
+            color: var(--nmc-sub);
+        }
+        .nmcnative-app-core .nmcnative-lyric-line.active {
+            color: var(--nmc-ink);
+        }
+        .nmcnative-app-core .nmcnative-lyric-original {
+            display: block;
+            font-size: .88rem;
+            font-weight: 600;
+            line-height: 1.38;
+            letter-spacing: -0.01em;
+        }
+        .nmcnative-app-core .nmcnative-lyric-line.active .nmcnative-lyric-original {
+            font-size: .98rem;
             font-weight: 700;
         }
-        #netease-music-companion-native [data-nmcnative-panel][data-active="false"] {
-            display: none !important;
+        .nmcnative-app-core .nmcnative-lyric-translation {
+            display: block;
+            margin-top: 2px;
+            font-size: .75rem;
+            font-weight: 400;
+            color: var(--nmc-sub);
         }
-        #netease-music-companion-native .nmcnative-grid,
-        #netease-music-companion-native .nmcnative-actions {
+        .nmcnative-app-core .nmcnative-hide-translation .nmcnative-lyric-translation {
+            display: none;
+        }
+
+        /* Library Bar & Horizontal Square Cover Shelf */
+        .nmcnative-app-core .nmcnative-library-bar,
+        .nmcnative-app-core .nmcnative-shelf-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding-top: 12px;
+            margin-bottom: 10px;
+            border-top: 0.5px solid var(--nmc-hairline);
+        }
+        .nmcnative-app-core .nmcnative-plain-block .nmcnative-shelf-head,
+        .nmcnative-app-core .nmcnative-shelf-block .nmcnative-shelf-head {
+            padding-top: 0;
+            border-top: none;
+        }
+        .nmcnative-app-core .nmcnative-shelf-title {
+            margin: 0;
+            font-size: .94rem;
+            font-weight: 700;
+            letter-spacing: -0.015em;
+            color: var(--nmc-ink);
+        }
+        .nmcnative-app-core .nmcnative-shelf-caption {
+            font-size: .74rem;
+            color: var(--nmc-sub);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            max-width: 62%;
+        }
+        .nmcnative-app-core .nmcnative-shelf-caption[data-selected="true"] {
+            color: var(--nmc-rose);
+            font-weight: 600;
+        }
+        .nmcnative-app-core .nmcnative-source-switch {
+            display: inline-flex;
+            padding: 2px;
+            border-radius: 999px;
+            background: var(--nmc-fill);
+        }
+        .nmcnative-app-core .nmcnative-source-button {
+            appearance: none;
+            min-height: 25px;
+            padding: 2px 12px;
+            border: none !important;
+            border-radius: 999px;
+            background: transparent !important;
+            color: var(--nmc-sub);
+            font-size: .73rem;
+            font-weight: 500;
+            cursor: pointer;
+            transition: background .16s ease, color .16s ease, box-shadow .16s ease;
+        }
+        .nmcnative-app-core .nmcnative-source-button.active {
+            background: var(--nmc-elevated) !important;
+            color: var(--nmc-ink);
+            font-weight: 600;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, .12);
+        }
+        .nmcnative-app-core [data-nmcnative-player-source-panel] {
+            display: none;
+        }
+        .nmcnative-app-core [data-nmcnative-player-source-panel][data-active="true"] {
+            display: block;
+        }
+        .nmcnative-app-core .nmcnative-playlist-shelf {
+            display: flex;
+            gap: 12px;
+            overflow-x: auto;
+            padding: 7px 5px 10px;
+            margin: 0 -5px 4px;
+            scroll-snap-type: x proximity;
+            scrollbar-width: none;
+            -ms-overflow-style: none;
+        }
+        .nmcnative-app-core .nmcnative-playlist-shelf::-webkit-scrollbar {
+            display: none;
+        }
+        .nmcnative-app-core .nmcnative-playlist-choice {
+            appearance: none;
+            flex: 0 0 92px;
+            width: 92px;
+            min-height: 0;
+            padding: 0;
+            border: none !important;
+            background: transparent !important;
+            box-shadow: none !important;
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 6px;
+            text-align: left;
+            cursor: pointer;
+            scroll-snap-align: start;
+        }
+        .nmcnative-app-core .nmcnative-playlist-mark {
+            width: 92px;
+            height: 92px;
+            border-radius: 14px;
+            overflow: hidden;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: var(--nmc-placeholder-art);
+            color: var(--nmc-placeholder-fg);
+            font-size: 1.45rem;
+            box-shadow:
+                0 6px 16px -6px rgba(0, 0, 0, .18),
+                0 1px 3px rgba(0, 0, 0, .08);
+            transition: transform .2s ease, box-shadow .2s ease;
+        }
+        .nmcnative-app-core .nmcnative-playlist-mark.is-liked {
+            background: linear-gradient(145deg, #ff758c 0%, #fa233b 100%);
+            color: #ffffff;
+            font-size: 1.4rem;
+        }
+        .nmcnative-app-core .nmcnative-playlist-choice:hover .nmcnative-playlist-mark {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 22px -6px rgba(0, 0, 0, .24);
+        }
+        .nmcnative-app-core .nmcnative-playlist-choice.selected .nmcnative-playlist-mark {
+            transform: translateY(-2px);
+            box-shadow:
+                0 0 0 2px var(--nmc-ring-gap),
+                0 0 0 3.5px var(--nmc-ink),
+                0 10px 22px -6px rgba(0, 0, 0, .24);
+        }
+        .nmcnative-app-core .nmcnative-playlist-body {
+            width: 100%;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 1px;
+        }
+        .nmcnative-app-core .nmcnative-playlist-name {
+            width: 100%;
+            font-size: .75rem;
+            font-weight: 600;
+            color: var(--nmc-ink);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            line-height: 1.3;
+        }
+        .nmcnative-app-core .nmcnative-playlist-choice.selected .nmcnative-playlist-name {
+            font-weight: 700;
+        }
+        .nmcnative-app-core .nmcnative-playlist-meta {
+            font-size: .68rem;
+            color: var(--nmc-sub);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        /* Flat Borderless Track List */
+        .nmcnative-app-core .nmcnative-tracklist-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            margin: 4px 0 6px;
+        }
+        .nmcnative-app-core .nmcnative-tracklist-title {
+            font-size: .78rem;
+            font-weight: 600;
+            color: var(--nmc-sub);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .nmcnative-app-core .nmcnative-inline-filter {
+            flex: 0 1 148px;
+        }
+        .nmcnative-app-core .nmcnative-inline-filter input {
+            height: 28px;
+            min-height: 28px;
+            padding: 0 10px;
+            font-size: .74rem;
+            border-radius: 999px;
+        }
+        .nmcnative-app-core .nmcnative-track-list {
+            max-height: 240px;
+            overflow-y: auto;
+            margin: 0 -6px;
+            padding: 0 6px;
+            background: transparent;
+            border: none;
+        }
+        .nmcnative-app-core .nmcnative-track-choice {
+            appearance: none;
+            position: relative;
+            width: 100%;
+            min-height: 46px;
+            padding: 8px 8px;
+            border: none !important;
+            border-radius: 11px;
+            background: transparent !important;
+            box-shadow: none !important;
             display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 8px;
+            grid-template-columns: 24px minmax(0, 1fr) auto;
+            align-items: center;
+            gap: 10px;
+            text-align: left;
+            cursor: pointer;
+            transition: background .14s ease;
         }
-        #netease-music-companion-native .nmcnative-field {
+        .nmcnative-app-core .nmcnative-track-choice::after {
+            content: "";
+            position: absolute;
+            left: 42px;
+            right: 8px;
+            bottom: 0;
+            height: 0.5px;
+            background: var(--nmc-hairline);
+        }
+        .nmcnative-app-core .nmcnative-track-choice:last-child::after,
+        .nmcnative-app-core .nmcnative-track-choice:hover::after,
+        .nmcnative-app-core .nmcnative-track-choice.current::after {
+            opacity: 0;
+        }
+        .nmcnative-app-core .nmcnative-track-choice:hover {
+            background: var(--nmc-subtle) !important;
+        }
+        .nmcnative-app-core .nmcnative-track-choice.current {
+            background: var(--nmc-rose-soft) !important;
+        }
+        .nmcnative-app-core .nmcnative-track-number {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: .76rem;
+            font-weight: 500;
+            color: var(--nmc-muted);
+            font-variant-numeric: tabular-nums;
+        }
+        .nmcnative-app-core .nmcnative-track-play,
+        .nmcnative-app-core .nmcnative-eq {
+            display: none;
+        }
+        .nmcnative-app-core .nmcnative-track-choice:hover:not(.current) .nmcnative-track-idx {
+            display: none;
+        }
+        .nmcnative-app-core .nmcnative-track-choice:hover:not(.current) .nmcnative-track-play {
+            display: inline-block;
+            font-size: .68rem;
+            color: var(--nmc-ink);
+        }
+        .nmcnative-app-core .nmcnative-track-choice.current .nmcnative-track-idx,
+        .nmcnative-app-core .nmcnative-track-choice.current .nmcnative-track-play {
+            display: none;
+        }
+        .nmcnative-app-core .nmcnative-track-choice.current .nmcnative-eq {
+            display: inline-flex;
+            align-items: flex-end;
+            gap: 2px;
+            height: 12px;
+        }
+        .nmcnative-app-core .nmcnative-eq i {
+            display: block;
+            width: 2.5px;
+            height: 10px;
+            border-radius: 2px;
+            background: var(--nmc-rose);
+            transform-origin: bottom;
+            animation: nmcnative-eq-bar .85s ease-in-out infinite alternate;
+        }
+        .nmcnative-app-core .nmcnative-eq i:nth-child(2) {
+            animation-delay: .2s;
+            height: 12px;
+        }
+        .nmcnative-app-core .nmcnative-eq i:nth-child(3) {
+            animation-delay: .4s;
+            height: 8px;
+        }
+        @keyframes nmcnative-eq-bar {
+            from { transform: scaleY(.32); }
+            to { transform: scaleY(1); }
+        }
+        .nmcnative-app-core .nmcnative-track-body {
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 1px;
+        }
+        .nmcnative-app-core .nmcnative-track-name {
+            font-size: .84rem;
+            font-weight: 500;
+            color: var(--nmc-ink);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .nmcnative-app-core .nmcnative-track-choice.current .nmcnative-track-name {
+            color: var(--nmc-rose);
+            font-weight: 600;
+        }
+        .nmcnative-app-core .nmcnative-track-meta {
+            font-size: .72rem;
+            color: var(--nmc-sub);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .nmcnative-app-core .nmcnative-track-state {
+            font-size: .72rem;
+            color: var(--nmc-muted);
+            font-variant-numeric: tabular-nums;
+            padding-left: 4px;
+        }
+        .nmcnative-app-core .nmcnative-track-choice.current .nmcnative-track-state {
+            color: var(--nmc-rose);
+            font-weight: 500;
+        }
+        .nmcnative-app-core .nmcnative-list-empty {
+            margin: 0;
+            padding: 18px 8px;
+            width: 100%;
+            text-align: center;
+            font-size: .78rem;
+            color: var(--nmc-muted);
+        }
+
+        /* iOS Pill Search Bar */
+        .nmcnative-app-core .nmcnative-search-bar {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 4px 5px 4px 12px;
+            margin-bottom: 10px;
+            border-radius: 999px;
+            background: var(--nmc-fill);
+        }
+        .nmcnative-app-core .nmcnative-search-icon {
+            font-size: .78rem;
+            color: var(--nmc-sub);
+            flex-shrink: 0;
+        }
+        .nmcnative-app-core .nmcnative-search-bar input {
+            flex: 1;
+            min-width: 0;
+            height: 28px;
+            min-height: 28px;
+            padding: 0;
+            border: none !important;
+            background: transparent !important;
+            box-shadow: none !important;
+            font-size: .82rem;
+        }
+        .nmcnative-app-core .nmcnative-search-submit {
+            min-height: 28px !important;
+            padding: 0 13px !important;
+            border-radius: 999px !important;
+            background: var(--nmc-ink) !important;
+            color: var(--nmc-ink-fg) !important;
+            font-size: .74rem !important;
+            font-weight: 600 !important;
+        }
+
+        /* Tab 2: "For You" Editorial Curated View */
+        .nmcnative-app-core .nmcnative-editorial-hero {
+            padding: 6px 0 16px;
+        }
+        .nmcnative-app-core .nmcnative-eyebrow {
+            margin: 0 0 4px;
+            font-size: .65rem;
+            font-weight: 700;
+            letter-spacing: 0.09em;
+            color: var(--nmc-rose);
+        }
+        .nmcnative-app-core .nmcnative-editorial-title {
+            margin: 0;
+            font-size: 1.18rem;
+            font-weight: 700;
+            letter-spacing: -0.025em;
+            color: var(--nmc-ink);
+        }
+        .nmcnative-app-core .nmcnative-editorial-sub {
+            margin: 5px 0 14px;
+            font-size: .8rem;
+            line-height: 1.48;
+            color: var(--nmc-sub);
+        }
+        .nmcnative-app-core .nmcnative-hairline {
+            height: 0.5px;
+            background: var(--nmc-hairline);
+            margin: 14px 0;
+        }
+        .nmcnative-app-core .nmcnative-shelf-block,
+        .nmcnative-app-core .nmcnative-plain-block {
+            padding: 2px 0;
+        }
+
+        /* Tab 3: Listen Together & DMs */
+        .nmcnative-app-core .nmcnative-module-disabled {
+            margin: 0 0 14px;
+            padding: 10px 12px;
+            border-radius: 12px;
+            background: rgba(255, 149, 0, .14);
+            color: var(--nmc-warn-text);
+            font-size: .76rem;
+            line-height: 1.45;
+        }
+        .nmcnative-app-core .nmcnative-room-stage {
+            padding: 4px 0 14px;
+        }
+        .nmcnative-app-core .nmcnative-room-head {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            margin-bottom: 14px;
+        }
+        .nmcnative-app-core .nmcnative-room-cover {
+            width: 62px;
+            height: 62px;
+            flex-shrink: 0;
+            border-radius: 15px;
+            overflow: hidden;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: var(--nmc-placeholder-art);
+            color: var(--nmc-sub);
+            font-size: 1.3rem;
+            box-shadow: 0 8px 20px -6px rgba(0, 0, 0, .2);
+        }
+        .nmcnative-app-core .nmcnative-room-copy {
+            min-width: 0;
+            flex: 1;
+        }
+        .nmcnative-app-core .nmcnative-room-title {
+            margin: 0;
+            font-size: .95rem;
+            font-weight: 700;
+            color: var(--nmc-ink);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .nmcnative-app-core .nmcnative-room-sub {
+            margin: 2px 0 0;
+            font-size: .77rem;
+            color: var(--nmc-sub);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .nmcnative-app-core .nmcnative-room-meta {
+            margin: 3px 0 0;
+            font-size: .69rem;
+            color: var(--nmc-muted);
+        }
+        .nmcnative-app-core .nmcnative-room-transport {
+            margin-bottom: 14px;
+        }
+        .nmcnative-app-core .nmcnative-pill-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 7px;
+        }
+        .nmcnative-app-core .nmcnative-pill-row > button {
+            flex: 1 1 auto;
+        }
+        .nmcnative-app-core .nmcnative-chat-toolbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 8px;
+        }
+        .nmcnative-app-core .nmcnative-contact-list {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            max-height: 148px;
+            overflow-y: auto;
+            margin-bottom: 10px;
+        }
+        .nmcnative-app-core .nmcnative-contact-choice {
+            appearance: none;
+            width: 100%;
+            padding: 8px 10px;
+            border: none !important;
+            border-radius: 12px;
+            background: transparent !important;
+            display: grid;
+            grid-template-columns: 32px minmax(0, 1fr) auto;
+            align-items: center;
+            gap: 10px;
+            text-align: left;
+            cursor: pointer;
+            transition: background .14s ease;
+        }
+        .nmcnative-app-core .nmcnative-contact-choice:hover {
+            background: var(--nmc-subtle) !important;
+        }
+        .nmcnative-app-core .nmcnative-contact-choice.selected {
+            background: var(--nmc-fill) !important;
+        }
+        .nmcnative-app-core .nmcnative-contact-avatar {
+            width: 32px;
+            height: 32px;
+            border-radius: 999px;
+            background: var(--nmc-avatar-bg);
+            color: var(--nmc-ink);
+            font-size: .78rem;
+            font-weight: 600;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .nmcnative-app-core .nmcnative-contact-choice.selected .nmcnative-contact-avatar {
+            background: var(--nmc-ink);
+            color: var(--nmc-ink-fg);
+        }
+        .nmcnative-app-core .nmcnative-contact-body {
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 1px;
+        }
+        .nmcnative-app-core .nmcnative-contact-name {
+            font-size: .81rem;
+            font-weight: 600;
+            color: var(--nmc-ink);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .nmcnative-app-core .nmcnative-contact-preview {
+            font-size: .72rem;
+            color: var(--nmc-sub);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .nmcnative-app-core .nmcnative-contact-meta {
+            font-size: .68rem;
+            color: var(--nmc-muted);
+        }
+        .nmcnative-app-core .nmcnative-chat-history {
+            display: flex;
+            flex-direction: column;
+            gap: 7px;
+            max-height: 196px;
+            overflow-y: auto;
+            padding: 10px;
+            margin-bottom: 10px;
+            border-radius: 14px;
+            background: var(--nmc-subtle);
+        }
+        .nmcnative-app-core .nmcnative-chat-bubble {
+            max-width: 85%;
+            padding: 8px 11px;
+            border-radius: 15px;
+            background: var(--nmc-elevated);
+            color: var(--nmc-ink);
+            align-self: flex-start;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, .08);
+            font-size: .79rem;
+            line-height: 1.45;
+        }
+        .nmcnative-app-core .nmcnative-chat-contact {
+            align-self: flex-end;
+            background: var(--nmc-ink);
+            color: var(--nmc-ink-fg);
+            box-shadow: none;
+        }
+        .nmcnative-app-core .nmcnative-chat-meta {
+            display: block;
+            margin-bottom: 2px;
+            font-size: .65rem;
+            opacity: .58;
+        }
+        .nmcnative-app-core .nmcnative-chat-text {
+            display: block;
+            word-break: break-word;
+        }
+        .nmcnative-app-core .nmcnative-message-log {
             display: flex;
             flex-direction: column;
             gap: 5px;
-            margin-bottom: 8px;
-        }
-        #netease-music-companion-native .nmcnative-field-wide {
-            grid-column: 1 / -1;
-        }
-        #netease-music-companion-native label {
-            font-size: .78rem;
-            opacity: .78;
-        }
-        #netease-music-companion-native select,
-        #netease-music-companion-native input {
-            width: 100%;
-            min-width: 0;
-            box-sizing: border-box;
-            border-radius: 8px;
-        }
-        #netease-music-companion-native button {
-            min-height: 33px;
-            padding: 6px 9px;
-            line-height: 1.25;
-            color: var(--SmartThemeBodyColor);
-            border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 54%, transparent);
-            border-radius: 9px;
-            background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 82%, transparent);
-        }
-        #netease-music-companion-native button:hover:not(:disabled) {
-            border-color: color-mix(in srgb, var(--SmartThemeBodyColor) 36%, transparent);
-            background: color-mix(in srgb, var(--SmartThemeQuoteColor) 12%, var(--SmartThemeBlurTintColor));
-        }
-        #netease-music-companion-native button:disabled {
-            opacity: .48;
-            cursor: not-allowed;
-        }
-        #netease-music-companion-native .nmcnative-actions {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-        }
-        #netease-music-companion-native .nmcnative-wide-button {
-            grid-column: 1 / -1;
-        }
-        #netease-music-companion-native .nmcnative-primary {
-            border-color: color-mix(in srgb, var(--SmartThemeQuoteColor) 48%, var(--SmartThemeBorderColor));
-            background: color-mix(in srgb, var(--SmartThemeQuoteColor) 20%, var(--SmartThemeBlurTintColor));
-            font-weight: 700;
-        }
-        #netease-music-companion-native .nmcnative-row {
-            display: grid;
-            grid-template-columns: minmax(0, 1fr) auto;
-            align-items: end;
-            gap: 7px;
-            margin-bottom: 8px;
-        }
-        #netease-music-companion-native .nmcnative-row .nmcnative-field {
-            margin-bottom: 0;
-        }
-        #netease-music-companion-native .nmcnative-list-summary {
-            margin: 0 0 6px;
-            font-size: .74rem;
-            opacity: .66;
-        }
-        #netease-music-companion-native .nmcnative-playlist-list,
-        #netease-music-companion-native .nmcnative-track-list {
-            display: flex;
-            flex-direction: column;
-            gap: 3px;
-            max-height: 232px;
-            overflow-y: auto;
-            margin: 0 0 9px;
-            padding: 4px;
-            border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 36%, transparent);
-            border-radius: 10px;
-            background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 56%, transparent);
-            scrollbar-gutter: stable;
-        }
-        #netease-music-companion-native .nmcnative-track-list {
-            max-height: 276px;
-        }
-        #netease-music-companion-native .nmcnative-playlist-choice,
-        #netease-music-companion-native .nmcnative-track-choice {
-            display: grid;
-            width: 100%;
-            min-height: 43px;
-            margin: 0;
-            padding: 6px 7px;
-            text-align: left;
-            border-color: transparent;
-            background: transparent;
-        }
-        #netease-music-companion-native .nmcnative-playlist-choice {
-            grid-template-columns: 28px minmax(0, 1fr);
-            align-items: center;
-            gap: 7px;
-        }
-        #netease-music-companion-native .nmcnative-playlist-choice:hover,
-        #netease-music-companion-native .nmcnative-track-choice:hover {
-            border-color: color-mix(in srgb, var(--SmartThemeBorderColor) 36%, transparent);
-        }
-        #netease-music-companion-native .nmcnative-playlist-choice.selected,
-        #netease-music-companion-native .nmcnative-track-choice.selected {
-            border-color: color-mix(in srgb, var(--SmartThemeQuoteColor) 38%, var(--SmartThemeBorderColor));
-            background: color-mix(in srgb, var(--SmartThemeQuoteColor) 15%, transparent);
-        }
-        #netease-music-companion-native .nmcnative-track-choice.current {
-            box-shadow: inset 3px 0 color-mix(in srgb, var(--SmartThemeQuoteColor) 72%, transparent);
-        }
-        #netease-music-companion-native .nmcnative-playlist-mark {
-            display: grid;
-            place-items: center;
-            width: 27px;
-            height: 27px;
-            border-radius: 7px;
-            color: color-mix(in srgb, var(--SmartThemeQuoteColor) 82%, var(--SmartThemeBodyColor));
-            background: color-mix(in srgb, var(--SmartThemeQuoteColor) 12%, transparent);
-            font-size: .69rem;
-            font-weight: 750;
-        }
-        #netease-music-companion-native .nmcnative-playlist-body,
-        #netease-music-companion-native .nmcnative-track-body {
-            display: flex;
-            min-width: 0;
-            flex-direction: column;
-            gap: 1px;
-        }
-        #netease-music-companion-native .nmcnative-playlist-name,
-        #netease-music-companion-native .nmcnative-track-name {
-            display: block;
-            overflow: hidden;
-            font-size: .79rem;
-            font-weight: 650;
-            line-height: 1.35;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-        #netease-music-companion-native .nmcnative-playlist-meta,
-        #netease-music-companion-native .nmcnative-track-meta {
-            display: block;
-            overflow: hidden;
-            font-size: .7rem;
-            line-height: 1.35;
-            opacity: .6;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-        #netease-music-companion-native .nmcnative-track-choice {
-            grid-template-columns: 25px minmax(0, 1fr) auto;
-            align-items: center;
-            gap: 6px;
-        }
-        #netease-music-companion-native .nmcnative-track-number {
-            font-size: .66rem;
-            font-variant-numeric: tabular-nums;
-            opacity: .46;
-            text-align: center;
-        }
-        #netease-music-companion-native .nmcnative-track-state {
-            font-size: .67rem;
-            opacity: .52;
-            white-space: nowrap;
-        }
-        #netease-music-companion-native .nmcnative-track-choice.selected .nmcnative-track-state {
-            color: color-mix(in srgb, var(--SmartThemeQuoteColor) 76%, var(--SmartThemeBodyColor));
-            opacity: .9;
-        }
-        #netease-music-companion-native .nmcnative-list-empty {
-            margin: 0;
-            padding: 14px 8px;
-            text-align: center;
-            font-size: .76rem;
-            line-height: 1.45;
-            opacity: .58;
-        }
-        #netease-music-companion-native .nmcnative-source-switch {
-            display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 3px;
-            margin: 2px 0 10px;
-            padding: 3px;
-            border-radius: 10px;
-            background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 88%, transparent);
-        }
-        #netease-music-companion-native .nmcnative-source-button {
-            min-height: 30px;
-            border-color: transparent;
-            background: transparent;
-        }
-        #netease-music-companion-native .nmcnative-source-button.active {
-            border-color: color-mix(in srgb, var(--SmartThemeBorderColor) 42%, transparent);
-            background: color-mix(in srgb, var(--SmartThemeBodyColor) 8%, var(--SmartThemeBlurTintColor));
-            font-weight: 700;
-        }
-        #netease-music-companion-native [data-nmcnative-player-source-panel][data-active="false"] {
-            display: none !important;
-        }
-        #netease-music-companion-native .nmcnative-now-playing {
-            margin-top: 10px;
-            padding: 10px;
-            border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 38%, transparent);
-            border-radius: 11px;
-            background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 72%, transparent);
-        }
-        #netease-music-companion-native .nmcnative-now-playing .nmcnative-status-line {
-            margin: 0 0 7px;
-            font-size: .84rem;
-            font-weight: 650;
-        }
-        #netease-music-companion-native #nmcnativePlayerAudio {
-            display: none;
-        }
-        #netease-music-companion-native .nmcnative-player-controls {
-            display: grid;
-            grid-template-columns: auto minmax(0, 1fr) auto;
-            align-items: center;
-            gap: 8px;
-        }
-        #netease-music-companion-native .nmcnative-player-controls button {
-            min-width: 54px;
-        }
-        #netease-music-companion-native .nmcnative-player-controls input[type="range"] {
-            height: 24px;
-            margin: 0;
-            accent-color: var(--SmartThemeQuoteColor);
-        }
-        #netease-music-companion-native .nmcnative-player-time {
-            min-width: 82px;
-            font-size: .7rem;
-            font-variant-numeric: tabular-nums;
-            text-align: right;
-            opacity: .68;
-            white-space: nowrap;
-        }
-        #netease-music-companion-native details.nmcnative-details {
-            margin-top: 9px;
-            border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 34%, transparent);
-            border-radius: 9px;
-            background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 48%, transparent);
-        }
-        #netease-music-companion-native details.nmcnative-details > summary {
-            cursor: pointer;
-            padding: 8px 10px;
-            list-style: none;
-            font-size: .8rem;
-            font-weight: 650;
-            user-select: none;
-        }
-        #netease-music-companion-native details.nmcnative-details > summary::-webkit-details-marker {
-            display: none;
-        }
-        #netease-music-companion-native details.nmcnative-details > summary::before {
-            content: "▸";
-            display: inline-block;
-            width: 1em;
-            opacity: .62;
-        }
-        #netease-music-companion-native details.nmcnative-details[open] > summary::before {
-            content: "▾";
-        }
-        #netease-music-companion-native details.nmcnative-details > :not(summary) {
-            margin-left: 10px;
-            margin-right: 10px;
-        }
-        #netease-music-companion-native details.nmcnative-details > :last-child {
-            margin-bottom: 9px;
-        }
-        #netease-music-companion-native .nmcnative-room-card {
-            margin: 7px 0 9px;
-            padding: 9px 10px;
-            border-radius: 10px;
-            background: color-mix(in srgb, var(--SmartThemeQuoteColor) 7%, transparent);
-        }
-        #netease-music-companion-native .nmcnative-room-card .nmcnative-status-line {
-            margin: 3px 0;
-        }
-        #netease-music-companion-native .nmcnative-note {
-            margin: 7px 0 0;
-            font-size: .78rem;
-            line-height: 1.45;
-            opacity: .72;
-        }
-        #netease-music-companion-native .nmcnative-module-disabled {
-            margin: 8px 0 10px;
-            padding: 8px 9px;
-            border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 72%, transparent);
-            border-radius: 8px;
-            font-size: .8rem;
-            line-height: 1.5;
-            background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 80%, transparent);
-        }
-        #netease-music-companion-native .nmcnative-qr {
-            margin-top: 10px;
-            padding: 10px;
-            border: 1px dashed color-mix(in srgb, var(--SmartThemeBorderColor) 72%, transparent);
-            border-radius: 10px;
-        }
-        #netease-music-companion-native .nmcnative-qr img {
-            display: block;
-            width: min(220px, 100%);
-            height: auto;
-            margin: 8px auto;
-            image-rendering: crisp-edges;
-            background: white;
-            border-radius: 8px;
-        }
-        #netease-music-companion-native .nmcnative-status-line,
-        #netease-music-companion-native .nmcnative-readonly {
-            margin: 7px 0;
-            font-size: .82rem;
-            line-height: 1.5;
-        }
-        #netease-music-companion-native #nmcnativeTogetherServiceState[data-kind="native-online"] {
-            color: #65c88a;
-        }
-        #netease-music-companion-native #nmcnativeTogetherServiceState[data-kind="native-warning"] {
-            color: #e4b964;
-        }
-        #netease-music-companion-native #nmcnativeTogetherServiceState[data-kind="native-offline"] {
-            opacity: .68;
-        }
-        #netease-music-companion-native .nmcnative-readonly strong {
-            font-weight: 650;
-        }
-        #netease-music-companion-native .nmcnative-invite {
-            overflow-wrap: anywhere;
-        }
-        #netease-music-companion-native audio {
-            width: 100%;
             margin-top: 8px;
         }
-        #netease-music-companion-native textarea {
-            width: 100%;
-            min-height: 64px;
-            box-sizing: border-box;
-            resize: vertical;
-            color: var(--SmartThemeBodyColor);
-            background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 92%, transparent);
-            border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 82%, transparent);
-            border-radius: 8px;
-            padding: 8px 9px;
-            font: inherit;
+        .nmcnative-app-core .nmcnative-message-log:empty {
+            display: none;
         }
-        #netease-music-companion-native .nmcnative-lyrics {
-            max-height: 230px;
-            overflow-y: auto;
-            margin-top: 9px;
-            padding: 8px;
-            border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 48%, transparent);
-            border-radius: 9px;
-            scroll-behavior: smooth;
+        .nmcnative-app-core .nmcnative-sent-message {
+            padding: 7px 10px;
+            border-radius: 10px;
+            background: var(--nmc-subtle);
+            font-size: .75rem;
+            color: var(--nmc-sub);
         }
-        #netease-music-companion-native .nmcnative-lyric-line {
-            display: block;
-            width: 100%;
-            min-height: 0;
-            padding: 6px 8px;
-            border: 0;
-            border-radius: 6px;
-            text-align: left;
-            white-space: normal;
-            opacity: .54;
+
+        /* Borderless Hairline Disclosure Sheets */
+        .nmcnative-app-core .nmcnative-sheet-group {
+            margin-top: 14px;
+            border-top: 0.5px solid var(--nmc-hairline);
+        }
+        .nmcnative-app-core details.nmcnative-sheet {
+            border-bottom: 0.5px solid var(--nmc-hairline);
             background: transparent;
-            transition: opacity .16s ease, background-color .16s ease;
         }
-        #netease-music-companion-native .nmcnative-lyric-line.active {
-            opacity: 1;
-            font-weight: 700;
-            background: color-mix(in srgb, var(--SmartThemeQuoteColor) 14%, transparent);
-        }
-        #netease-music-companion-native .nmcnative-lyric-translation {
-            display: block;
-            margin-top: 2px;
-            font-size: .76rem;
-            font-weight: 400;
-            opacity: .72;
-        }
-        #netease-music-companion-native .nmcnative-lyrics-empty {
-            margin: 0;
-            padding: 14px 8px;
-            text-align: center;
-            font-size: .8rem;
-            opacity: .65;
-        }
-        #netease-music-companion-native .nmcnative-chat-toolbar {
+        .nmcnative-app-core details.nmcnative-sheet > summary {
+            list-style: none;
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 8px;
-            margin: 7px 0 8px;
+            padding: 12px 2px;
+            font-size: .83rem;
+            font-weight: 600;
+            color: var(--nmc-ink);
+            cursor: pointer;
+            user-select: none;
         }
-        #netease-music-companion-native .nmcnative-chat-toolbar .nmcnative-list-summary {
-            margin: 0;
-        }
-        #netease-music-companion-native .nmcnative-chat-toolbar button {
-            min-height: 29px;
-            padding: 4px 8px;
-            font-size: .74rem;
-            white-space: nowrap;
-        }
-        #netease-music-companion-native .nmcnative-contact-list {
-            display: flex;
-            flex-direction: column;
-            gap: 3px;
-            max-height: 166px;
-            overflow-y: auto;
-            margin-bottom: 8px;
-            padding: 4px;
-            border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 34%, transparent);
-            border-radius: 9px;
-            background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 54%, transparent);
-            scrollbar-gutter: stable;
-        }
-        #netease-music-companion-native .nmcnative-contact-choice {
-            display: grid;
-            grid-template-columns: 30px minmax(0, 1fr) auto;
-            align-items: center;
-            gap: 7px;
-            width: 100%;
-            min-height: 42px;
-            padding: 5px 6px;
-            text-align: left;
-            border-color: transparent;
-            background: transparent;
-        }
-        #netease-music-companion-native .nmcnative-contact-choice.selected {
-            border-color: color-mix(in srgb, var(--SmartThemeQuoteColor) 36%, var(--SmartThemeBorderColor));
-            background: color-mix(in srgb, var(--SmartThemeQuoteColor) 14%, transparent);
-        }
-        #netease-music-companion-native .nmcnative-contact-avatar {
-            display: grid;
-            place-items: center;
-            width: 28px;
-            height: 28px;
-            border-radius: 50%;
-            color: color-mix(in srgb, var(--SmartThemeQuoteColor) 82%, var(--SmartThemeBodyColor));
-            background: color-mix(in srgb, var(--SmartThemeQuoteColor) 13%, transparent);
-            font-size: .75rem;
-            font-weight: 750;
-        }
-        #netease-music-companion-native .nmcnative-contact-body {
-            display: flex;
-            min-width: 0;
-            flex-direction: column;
-            gap: 1px;
-        }
-        #netease-music-companion-native .nmcnative-contact-name,
-        #netease-music-companion-native .nmcnative-contact-preview {
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-        #netease-music-companion-native .nmcnative-contact-name {
-            font-size: .78rem;
-            font-weight: 650;
-        }
-        #netease-music-companion-native .nmcnative-contact-preview {
-            font-size: .7rem;
-            opacity: .56;
-        }
-        #netease-music-companion-native .nmcnative-contact-meta {
-            font-size: .66rem;
-            opacity: .5;
-            white-space: nowrap;
-        }
-        #netease-music-companion-native .nmcnative-chat-history {
-            display: flex;
-            flex-direction: column;
-            gap: 7px;
-            max-height: 320px;
-            min-height: 86px;
-            overflow-y: auto;
-            margin: 8px 0;
-            padding: 9px;
-            border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 34%, transparent);
-            border-radius: 10px;
-            background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 56%, transparent);
-            scrollbar-gutter: stable;
-        }
-        #netease-music-companion-native .nmcnative-chat-bubble {
-            display: flex;
-            max-width: 86%;
-            flex-direction: column;
-            gap: 2px;
-            padding: 7px 9px;
-            border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 36%, transparent);
-            border-radius: 10px;
-            background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 84%, transparent);
-        }
-        #netease-music-companion-native .nmcnative-chat-bubble.nmcnative-chat-user {
-            align-self: flex-start;
-            border-color: color-mix(in srgb, var(--SmartThemeQuoteColor) 30%, var(--SmartThemeBorderColor));
-            background: color-mix(in srgb, var(--SmartThemeQuoteColor) 13%, var(--SmartThemeBlurTintColor));
-        }
-        #netease-music-companion-native .nmcnative-chat-bubble.nmcnative-chat-contact {
-            align-self: flex-end;
-        }
-        #netease-music-companion-native .nmcnative-chat-bubble.nmcnative-chat-character {
-            align-self: flex-start;
-            border-style: dashed;
-            border-color: color-mix(in srgb, var(--SmartThemeQuoteColor) 48%, var(--SmartThemeBorderColor));
-        }
-        #netease-music-companion-native .nmcnative-chat-meta {
-            font-size: .63rem;
-            opacity: .52;
-        }
-        #netease-music-companion-native .nmcnative-chat-text {
-            font-size: .78rem;
-            line-height: 1.45;
-            white-space: pre-wrap;
-            overflow-wrap: anywhere;
-        }
-        #netease-music-companion-native .nmcnative-message-log {
-            max-height: 130px;
-            overflow-y: auto;
-            margin-top: 8px;
-            padding: 7px 9px;
-            border-radius: 8px;
-            background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 80%, transparent);
-        }
-        #netease-music-companion-native .nmcnative-message-log:empty {
+        .nmcnative-app-core details.nmcnative-sheet > summary::-webkit-details-marker {
             display: none;
         }
-        #netease-music-companion-native .nmcnative-sent-message {
-            margin: 3px 0;
-            font-size: .8rem;
-            overflow-wrap: anywhere;
+        .nmcnative-app-core details.nmcnative-sheet > summary::after {
+            content: "";
+            width: 6px;
+            height: 6px;
+            border-right: 1.5px solid var(--nmc-muted);
+            border-bottom: 1.5px solid var(--nmc-muted);
+            transform: rotate(-45deg);
+            transition: transform .18s ease;
+            margin-right: 4px;
         }
-        #netease-music-companion-native .nmcnative-sent-message[data-status="pending"] {
-            opacity: .62;
+        .nmcnative-app-core details.nmcnative-sheet[open] > summary::after {
+            transform: rotate(45deg);
         }
-        #netease-music-companion-native .nmcnative-sent-message[data-status="failed"] {
-            color: #e48b8b;
+        .nmcnative-app-core .nmcnative-sheet-body {
+            padding: 2px 0 14px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
         }
-        #netease-music-companion-native .nmcnative-comments {
-            max-height: 240px;
+        .nmcnative-app-core .nmcnative-sub-divider {
+            height: 0.5px;
+            background: var(--nmc-hairline);
+            margin: 4px 0;
+        }
+
+        /* Comments */
+        .nmcnative-app-core .nmcnative-comments {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            max-height: 190px;
             overflow-y: auto;
-            margin-top: 8px;
-            padding: 7px;
-            border-radius: 8px;
-            background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 80%, transparent);
         }
-        #netease-music-companion-native .nmcnative-comment {
-            padding: 7px 8px;
-            border-bottom: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 32%, transparent);
+        .nmcnative-app-core .nmcnative-comment {
+            padding: 9px 11px;
+            border-radius: 12px;
+            background: var(--nmc-subtle);
         }
-        #netease-music-companion-native .nmcnative-comment:last-child {
-            border-bottom: 0;
-        }
-        #netease-music-companion-native .nmcnative-comment-meta {
-            font-size: .72rem;
-            opacity: .62;
-        }
-        #netease-music-companion-native .nmcnative-comment p {
-            margin: 3px 0 0;
-            font-size: .82rem;
-            line-height: 1.45;
-            white-space: pre-wrap;
-            overflow-wrap: anywhere;
-        }
-        #netease-music-companion-native .nmcnative-comment-empty {
-            margin: 0;
-            padding: 10px;
-            text-align: center;
-            font-size: .8rem;
-            opacity: .62;
-        }
-        #netease-music-companion-native .nmcnative-message {
-            margin-top: 12px;
-            padding: 9px 10px;
-            border-radius: 9px;
-            font-size: .82rem;
-            line-height: 1.5;
-            background: color-mix(in srgb, var(--SmartThemeQuoteColor) 10%, transparent);
-        }
-        #netease-music-companion-native .nmcnative-message-error {
-            background: rgba(180, 54, 54, .12);
-        }
-        #netease-music-companion-native .nmcnative-message-success {
-            background: rgba(57, 150, 91, .11);
-        }
-        #netease-music-companion-native .nmcnative-result-title {
-            font-weight: 650;
+        .nmcnative-app-core .nmcnative-comment-meta {
+            font-size: .69rem;
+            font-weight: 600;
+            color: var(--nmc-sub);
             margin-bottom: 3px;
         }
-        #netease-music-companion-native .nmcnative-result-list {
-            margin: 6px 0 0;
-            padding-left: 18px;
+        .nmcnative-app-core .nmcnative-comment p,
+        .nmcnative-app-core .nmcnative-comment-empty {
+            margin: 0;
+            font-size: .78rem;
+            line-height: 1.45;
+            color: var(--nmc-ink);
         }
-        #netease-music-companion-native .nmcnative-busy {
-            cursor: progress;
+        .nmcnative-app-core .nmcnative-comment-empty {
+            color: var(--nmc-muted);
+            padding: 6px 2px;
         }
-        #netease-music-companion-native [hidden] {
-            display: none !important;
+
+        /* Controls, Pills, Inputs & Toggles */
+        .nmcnative-app-core button {
+            appearance: none;
+            outline: none;
+            min-height: 34px;
+            padding: 0 15px;
+            border: none;
+            border-radius: 999px;
+            background: var(--nmc-fill);
+            color: var(--nmc-ink);
+            font-family: inherit;
+            font-size: .79rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background .15s ease, color .15s ease, opacity .15s ease, transform .1s ease;
         }
-        #netease-music-companion-native .nmcnative-prompt-text {
-            min-height: 220px;
-            font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-            font-size: .8rem;
-            line-height: 1.5;
+        .nmcnative-app-core button:hover:not(:disabled) {
+            background: var(--nmc-fill-hover);
         }
-        #netease-music-companion-native .nmcnative-tab-button span {
-            white-space: nowrap;
+        .nmcnative-app-core button:focus-visible {
+            box-shadow: 0 0 0 2px var(--nmc-focus-border);
         }
-        /* ---- 1.13 layout refresh ---- */
-        #netease-music-companion-native {
-            --nmc-accent: var(--SmartThemeQuoteColor);
-            --nmc-line: color-mix(in srgb, var(--SmartThemeBorderColor) 40%, transparent);
-            --nmc-soft: color-mix(in srgb, var(--SmartThemeQuoteColor) 9%, transparent);
+        .nmcnative-app-core button:active:not(:disabled) {
+            transform: scale(0.98);
         }
-        #netease-music-companion-native .nmcnative-tab-button {
-            display: flex;
-            flex-direction: column;
+        .nmcnative-app-core button:disabled {
+            opacity: .42;
+            cursor: not-allowed;
+        }
+        .nmcnative-app-core .nmcnative-btn-ink {
+            background: var(--nmc-ink);
+            color: var(--nmc-ink-fg);
+            box-shadow: 0 4px 12px rgba(0, 0, 0, .14);
+        }
+        .nmcnative-app-core .nmcnative-btn-ink:hover:not(:disabled) {
+            background: var(--nmc-ink-hover);
+        }
+        .nmcnative-app-core .nmcnative-btn-mini {
+            min-height: 26px;
+            padding: 0 11px;
+            font-size: .72rem;
+        }
+        .nmcnative-app-core .nmcnative-pill-ghost {
+            min-height: 27px;
+            padding: 0 12px;
+            font-size: .72rem;
+            background: var(--nmc-subtle);
+            color: var(--nmc-sub);
+        }
+        .nmcnative-app-core .nmcnative-link-btn {
+            min-height: 24px;
+            padding: 0 8px;
+            background: transparent;
+            color: var(--nmc-sub);
+            font-size: .74rem;
+            font-weight: 500;
+        }
+        .nmcnative-app-core .nmcnative-link-btn:hover:not(:disabled) {
+            background: var(--nmc-fill);
+            color: var(--nmc-ink);
+        }
+        .nmcnative-app-core .nmcnative-text-danger {
+            color: var(--nmc-danger);
+        }
+        .nmcnative-app-core .nmcnative-text-danger:hover:not(:disabled) {
+            background: rgba(255, 59, 48, .12);
+        }
+        .nmcnative-app-core .nmcnative-wide-button {
+            width: 100%;
+            display: inline-flex;
             align-items: center;
             justify-content: center;
-            gap: 3px;
-            min-height: 44px;
         }
-        #netease-music-companion-native .nmcnative-tab-button i {
-            font-size: .95rem;
-            opacity: .8;
-        }
-        #netease-music-companion-native .nmcnative-tab-button.active i {
-            opacity: 1;
-            color: var(--nmc-accent);
-        }
-        #netease-music-companion-native button i + span,
-        #netease-music-companion-native button i {
-            pointer-events: none;
-        }
-        #netease-music-companion-native #nmcnativeOperationStatus {
-            margin: 0 0 10px;
-        }
-        #netease-music-companion-native #nmcnativeOperationStatus:empty {
-            display: none;
-        }
-        #netease-music-companion-native .nmcnative-section:first-of-type,
-        #netease-music-companion-native .nmcnative-section {
-            margin-top: 0;
-            padding-top: 0;
-            border-top: 0;
-        }
-        #netease-music-companion-native .nmcnative-subsection-title {
+        .nmcnative-app-core .nmcnative-actions {
             display: flex;
-            align-items: center;
-            gap: 7px;
-            margin: 16px 0 8px;
-            padding-top: 0;
-            border-top: 0;
-            font-size: .78rem;
-            font-weight: 700;
-            letter-spacing: .06em;
-            opacity: .72;
+            flex-wrap: wrap;
+            gap: 8px;
         }
-        #netease-music-companion-native .nmcnative-subsection-title::after {
-            content: "";
-            flex: 1;
-            height: 1px;
-            background: var(--nmc-line);
+        .nmcnative-app-core .nmcnative-actions > button {
+            flex: 1 1 0;
         }
-        #netease-music-companion-native .nmcnative-minor-title {
-            margin: 12px 0 6px;
-            font-size: .8rem;
-            font-weight: 650;
-            opacity: .82;
-        }
-        #netease-music-companion-native .nmcnative-card {
-            margin-bottom: 10px;
-            padding: 11px;
-            border: 1px solid var(--nmc-line);
-            border-radius: 12px;
-            background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 70%, transparent);
-        }
-        #netease-music-companion-native .nmcnative-card > :last-child {
-            margin-bottom: 0;
-        }
-        #netease-music-companion-native .nmcnative-card .nmcnative-actions + .nmcnative-wide-button {
-            margin-top: 8px;
-            width: 100%;
-        }
-        #netease-music-companion-native .nmcnative-card-title {
-            margin: 0 0 9px;
-            font-size: .86rem;
-            font-weight: 700;
-        }
-        #netease-music-companion-native .nmcnative-card-title i {
-            color: var(--nmc-accent);
-            margin-right: 3px;
-        }
-        #netease-music-companion-native .nmcnative-intro-card {
-            background: linear-gradient(135deg, var(--nmc-soft), color-mix(in srgb, var(--SmartThemeBlurTintColor) 70%, transparent));
-        }
-        #netease-music-companion-native .nmcnative-actions-3 {
+        .nmcnative-app-core .nmcnative-actions-3 {
+            display: grid;
             grid-template-columns: repeat(3, minmax(0, 1fr));
         }
-        #netease-music-companion-native .nmcnative-actions .nmcnative-wide-button {
+        .nmcnative-app-core .nmcnative-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px;
+        }
+        .nmcnative-app-core .nmcnative-field {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            margin-bottom: 6px;
+        }
+        .nmcnative-app-core .nmcnative-field-wide {
             grid-column: 1 / -1;
         }
-        #netease-music-companion-native .nmcnative-danger:hover:not(:disabled) {
-            border-color: rgba(214, 84, 84, .55);
-            background: rgba(214, 84, 84, .14);
+        .nmcnative-app-core label {
+            font-size: .73rem;
+            font-weight: 500;
+            color: var(--nmc-sub);
         }
-        #netease-music-companion-native .nmcnative-quiet {
-            opacity: .82;
-            background: transparent;
-        }
-        #netease-music-companion-native .nmcnative-now-playing,
-        #netease-music-companion-native .nmcnative-room-card {
-            margin: 0 0 10px;
-            padding: 13px;
-            border: 1px solid color-mix(in srgb, var(--nmc-accent) 24%, transparent);
-            border-radius: 14px;
-            background:
-                radial-gradient(circle at 0 0, color-mix(in srgb, var(--nmc-accent) 18%, transparent), transparent 62%),
-                color-mix(in srgb, var(--SmartThemeBlurTintColor) 80%, transparent);
-        }
-        #netease-music-companion-native .nmcnative-hero-head,
-        #netease-music-companion-native .nmcnative-room-head {
-            display: flex;
-            align-items: center;
-            gap: 11px;
-            min-width: 0;
-        }
-        #netease-music-companion-native .nmcnative-hero-copy {
-            min-width: 0;
-            flex: 1;
-        }
-        #netease-music-companion-native .nmcnative-disc,
-        #netease-music-companion-native .nmcnative-room-icon {
-            display: grid;
-            place-items: center;
-            flex: 0 0 auto;
-            width: 46px;
-            height: 46px;
-            border-radius: 50%;
-            color: var(--nmc-accent);
-            background:
-                radial-gradient(circle, var(--SmartThemeBlurTintColor) 0 22%, transparent 23%),
-                conic-gradient(from 0deg, color-mix(in srgb, var(--nmc-accent) 50%, #222), #1c1c1c, color-mix(in srgb, var(--nmc-accent) 50%, #222), #1c1c1c, color-mix(in srgb, var(--nmc-accent) 50%, #222));
-            box-shadow: 0 0 0 1px color-mix(in srgb, var(--nmc-accent) 35%, transparent);
-        }
-        #netease-music-companion-native .nmcnative-disc i {
+        .nmcnative-app-core input[type="text"],
+        .nmcnative-app-core input[type="url"],
+        .nmcnative-app-core input[type="password"],
+        .nmcnative-app-core input[type="number"],
+        .nmcnative-app-core input[type="search"],
+        .nmcnative-app-core select,
+        .nmcnative-app-core textarea {
+            width: 100%;
+            min-height: 35px;
+            padding: 6px 11px;
+            border: 1px solid transparent;
+            border-radius: 11px;
+            background: var(--nmc-fill);
+            color: var(--nmc-ink);
+            font-family: inherit;
             font-size: .8rem;
-            color: var(--SmartThemeBodyColor);
+            outline: none;
+            transition: background .15s ease, border-color .15s ease, box-shadow .15s ease;
         }
-        #netease-music-companion-native .nmcnative-room-icon {
-            border-radius: 12px;
-            background: var(--nmc-soft);
+        .nmcnative-floating-window[data-nmc-theme="dark"] .nmcnative-app-core select option,
+        .nmcnative-floating-window[data-nmc-theme="dark"] .nmcnative-app-core select optgroup {
+            background: #242428;
+            color: #f5f5f7;
         }
-        #netease-music-companion-native [data-playing="true"] .nmcnative-disc {
-            animation: nmcnative-spin 7s linear infinite;
+        .nmcnative-app-core input:focus,
+        .nmcnative-app-core select:focus,
+        .nmcnative-app-core textarea:focus {
+            background: var(--nmc-focus-bg);
+            border-color: var(--nmc-focus-border);
+            box-shadow: 0 0 0 3px var(--nmc-focus-ring);
         }
-        @keyframes nmcnative-spin {
-            to { transform: rotate(360deg); }
-        }
-        #netease-music-companion-native .nmcnative-song-title {
-            margin: 0;
-            overflow: hidden;
-            font-size: .98rem;
-            font-weight: 700;
-            line-height: 1.3;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-        #netease-music-companion-native .nmcnative-song-artist {
-            margin: 2px 0 0;
-            overflow: hidden;
+        .nmcnative-app-core .nmcnative-prompt-text {
+            min-height: 150px;
+            padding: 10px 12px;
+            line-height: 1.52;
             font-size: .78rem;
-            opacity: .7;
-            text-overflow: ellipsis;
-            white-space: nowrap;
+            resize: vertical;
         }
-        #netease-music-companion-native .nmcnative-seek-row {
-            display: grid;
-            grid-template-columns: minmax(0, 1fr) auto;
+        .nmcnative-app-core .nmcnative-compact-search {
+            margin-bottom: 8px;
+        }
+        .nmcnative-app-core .nmcnative-toggle-list {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+        .nmcnative-app-core .nmcnative-toggle {
+            display: flex;
             align-items: center;
             gap: 9px;
-            margin-top: 11px;
-        }
-        #netease-music-companion-native .nmcnative-seek-row input[type="range"] {
-            height: 22px;
-            margin: 0;
-            accent-color: var(--nmc-accent);
-        }
-        #netease-music-companion-native .nmcnative-transport {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 14px;
-            margin-top: 6px;
-        }
-        #netease-music-companion-native .nmcnative-icon-button,
-        #netease-music-companion-native .nmcnative-play-button {
-            display: grid;
-            place-items: center;
-            padding: 0;
-            border-radius: 50%;
-        }
-        #netease-music-companion-native .nmcnative-icon-button {
-            width: 38px;
-            min-height: 38px;
-            height: 38px;
-            background: transparent;
-        }
-        #netease-music-companion-native .nmcnative-play-button {
-            width: 48px;
-            min-height: 48px;
-            height: 48px;
-            border-color: transparent;
-            color: var(--SmartThemeBlurTintColor);
-            background: var(--nmc-accent);
-            font-size: 1.05rem;
-            box-shadow: 0 4px 14px color-mix(in srgb, var(--nmc-accent) 35%, transparent);
-        }
-        #netease-music-companion-native .nmcnative-play-button:hover:not(:disabled) {
-            border-color: transparent;
-            background: color-mix(in srgb, var(--nmc-accent) 86%, white);
-        }
-        #netease-music-companion-native #nmcnativeTogetherToggle .fa-play,
-        #netease-music-companion-native #nmcnativeTogetherToggle[data-paused="true"] .fa-pause {
-            display: none;
-        }
-        #netease-music-companion-native #nmcnativeTogetherToggle[data-paused="true"] .fa-play {
-            display: inline-block;
-        }
-        #netease-music-companion-native .nmcnative-chip-row {
-            display: flex;
-            flex-wrap: wrap;
-            justify-content: center;
-            gap: 6px;
-            margin-top: 10px;
-        }
-        #netease-music-companion-native .nmcnative-chip {
-            min-height: 28px;
-            padding: 3px 10px;
-            border-radius: 999px;
-            font-size: .74rem;
-            background: transparent;
-        }
-        #netease-music-companion-native .nmcnative-chip.nmcnative-chip-muted {
-            opacity: .55;
-        }
-        #netease-music-companion-native .nmcnative-chip[aria-pressed="true"] {
-            border-color: color-mix(in srgb, var(--nmc-accent) 55%, transparent);
-            color: var(--nmc-accent);
-            background: var(--nmc-soft);
-            font-weight: 650;
-        }
-        #netease-music-companion-native .nmcnative-room-card .nmcnative-status-line {
-            margin: 8px 0 0;
-            font-size: .74rem;
-            text-align: center;
-        }
-        #netease-music-companion-native .nmcnative-lyrics {
-            max-height: 240px;
-            margin-top: 0;
-            padding: 10px 6px;
-            border: 0;
-            border-radius: 12px;
-            background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 55%, transparent);
-            -webkit-mask-image: linear-gradient(transparent, #000 14%, #000 86%, transparent);
-            mask-image: linear-gradient(transparent, #000 14%, #000 86%, transparent);
-        }
-        #netease-music-companion-native .nmcnative-lyric-line {
-            text-align: center;
-            padding: 5px 8px;
-        }
-        #netease-music-companion-native .nmcnative-lyric-line .nmcnative-lyric-original {
-            display: block;
-        }
-        #netease-music-companion-native .nmcnative-lyric-line.active {
-            background: transparent;
-            color: var(--nmc-accent);
-            font-size: 1.04em;
-        }
-        #netease-music-companion-native .nmcnative-lyric-line .nmcnative-lyric-translation {
-            margin-top: 2px;
-            font-size: .82em;
+            padding: 5px 2px;
+            font-size: .8rem;
             font-weight: 400;
-            opacity: .8;
+            color: var(--nmc-ink);
+            cursor: pointer;
         }
-        #netease-music-companion-native .nmcnative-hide-translation .nmcnative-lyric-translation {
-            display: none;
+        .nmcnative-app-core .nmcnative-toggle input[type="checkbox"] {
+            width: 16px;
+            height: 16px;
+            min-height: 16px;
+            margin: 0;
+            accent-color: var(--nmc-ink);
+            cursor: pointer;
         }
-        #netease-music-companion-native .nmcnative-lyrics-empty {
-            text-align: center;
-        }
-        #netease-music-companion-native .nmcnative-source-button i {
-            margin-right: 4px;
-        }
-        #netease-music-companion-native details.nmcnative-details > summary i {
-            margin-right: 4px;
-            opacity: .75;
-        }
-        #netease-music-companion-native .nmcnative-readonly {
+        .nmcnative-app-core .nmcnative-check-pills {
             display: flex;
             flex-wrap: wrap;
+            gap: 6px;
+        }
+        .nmcnative-app-core .nmcnative-check-pill {
+            display: inline-flex;
             align-items: center;
-            gap: 5px 12px;
-            margin: 14px 0 0;
-            padding-top: 9px;
-            border-top: 1px solid var(--nmc-line);
-            font-size: .72rem;
-            opacity: .74;
+            gap: 5px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            background: var(--nmc-fill);
+            color: var(--nmc-ink);
+            font-size: .74rem;
+            cursor: pointer;
         }
-        #netease-music-companion-native .nmcnative-readonly > span {
-            min-width: 0;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
+        .nmcnative-app-core .nmcnative-check-pill input {
+            width: 13px;
+            height: 13px;
+            min-height: 13px;
+            margin: 0;
+            accent-color: var(--nmc-ink);
         }
-        #netease-music-companion-native .nmcnative-connection {
-            margin-left: auto;
+        .nmcnative-app-core .nmcnative-note,
+        .nmcnative-app-core .nmcnative-status-line {
+            margin: 4px 0 0;
+            font-size: .74rem;
+            line-height: 1.45;
+            color: var(--nmc-sub);
         }
-        #netease-music-companion-native .nmcnative-connection[data-kind="loading"]::before {
-            content: "";
-            display: inline-block;
-            width: 7px;
-            height: 7px;
-            margin-right: 5px;
-            border-radius: 50%;
-            background: var(--nmc-accent);
-            animation: nmcnative-pulse 1s ease-in-out infinite;
+        .nmcnative-app-core .nmcnative-status-line:empty,
+        .nmcnative-app-core .nmcnative-note:empty {
+            display: none;
         }
-        @keyframes nmcnative-pulse {
-            50% { opacity: .25; }
+        .nmcnative-app-core .nmcnative-invite {
+            color: var(--nmc-ink);
+            text-decoration: underline;
+            text-underline-offset: 2px;
+            word-break: break-all;
         }
+        .nmcnative-app-core .nmcnative-meta-kv {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            padding: 8px 10px;
+            border-radius: 11px;
+            background: var(--nmc-subtle);
+            font-size: .74rem;
+            color: var(--nmc-sub);
+        }
+        .nmcnative-app-core .nmcnative-meta-kv strong {
+            color: var(--nmc-ink);
+            font-weight: 600;
+        }
+        .nmcnative-app-core .nmcnative-connection[data-kind="success"] {
+            color: var(--nmc-ok-text);
+        }
+        .nmcnative-app-core .nmcnative-connection[data-kind="warning"] {
+            color: var(--nmc-warn-text);
+        }
+        .nmcnative-app-core .nmcnative-connection[data-kind="error"] {
+            color: var(--nmc-danger);
+        }
+        .nmcnative-busy .nmcnative-app-core {
+            opacity: .92;
+        }
+
+        /* ==========================================================================
+           6. Floating Desktop Lyrics — Light & Dark Frosted Glass Pill
+           ========================================================================== */
         .nmcnative-floating-lyrics {
             position: fixed;
             left: 50%;
-            bottom: 86px;
-            z-index: 30000;
-            width: min(560px, calc(100vw - 24px));
-            padding: 6px 14px 12px;
-            box-sizing: border-box;
+            bottom: 24px;
             transform: translateX(-50%);
-            border: 1px solid color-mix(in srgb, var(--SmartThemeQuoteColor, #e66) 30%, transparent);
-            border-radius: 16px;
-            color: var(--SmartThemeBodyColor, #fff);
-            background: color-mix(in srgb, var(--SmartThemeBlurTintColor, #111) 78%, transparent);
-            box-shadow: 0 10px 34px rgba(0, 0, 0, .32);
-            backdrop-filter: blur(14px);
-            -webkit-backdrop-filter: blur(14px);
+            z-index: 9999;
+            width: min(420px, calc(100vw - 28px));
+            padding: 10px 16px 12px;
+            border-radius: 20px;
+            border: 1px solid rgba(15, 23, 42, .08);
+            background: rgba(255, 255, 255, .88);
+            backdrop-filter: blur(26px) saturate(180%);
+            -webkit-backdrop-filter: blur(26px) saturate(180%);
+            box-shadow:
+                0 18px 44px -10px rgba(15, 23, 42, .18),
+                0 2px 8px rgba(15, 23, 42, .06);
+            color: #1d1d1f;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Microsoft YaHei", sans-serif;
             text-align: center;
-            user-select: none;
-            cursor: pointer;
-            transition: opacity .2s ease, background-color .2s ease, border-color .2s ease, box-shadow .2s ease;
+            transition: background .2s ease, border-color .2s ease, color .2s ease, box-shadow .2s ease;
         }
-        .nmcnative-floating-lyrics:not(.nmcnative-float-expanded) {
-            border-color: transparent;
-            background: transparent;
-            box-shadow: none;
-            backdrop-filter: none;
-            -webkit-backdrop-filter: none;
-        }
-        .nmcnative-floating-lyrics:not(.nmcnative-float-expanded) .nmcnative-float-bar {
-            display: none;
-        }
-        .nmcnative-floating-lyrics:not(.nmcnative-float-expanded) .nmcnative-float-line,
-        .nmcnative-floating-lyrics:not(.nmcnative-float-expanded) .nmcnative-float-translation {
-            text-shadow: 0 0 3px rgba(0, 0, 0, .85), 0 1px 8px rgba(0, 0, 0, .6);
-        }
-        .nmcnative-floating-lyrics:not(.nmcnative-float-expanded) .nmcnative-float-translation {
-            color: #fff;
-            opacity: .92;
+        .nmcnative-floating-lyrics[data-nmc-theme="dark"] {
+            border-color: rgba(255, 255, 255, .1);
+            background: rgba(26, 26, 30, .88);
+            box-shadow:
+                0 20px 48px -10px rgba(0, 0, 0, .55),
+                0 2px 10px rgba(0, 0, 0, .3);
+            color: #f5f5f7;
         }
         .nmcnative-floating-lyrics.nmcnative-float-placed {
-            bottom: auto;
             transform: none;
-        }
-        .nmcnative-floating-lyrics[hidden] {
-            display: none !important;
-        }
-        .nmcnative-floating-lyrics.nmcnative-float-paused {
-            opacity: .72;
+            bottom: auto;
         }
         .nmcnative-floating-lyrics .nmcnative-float-bar {
             display: flex;
             align-items: center;
-            gap: 4px;
-            min-height: 26px;
+            justify-content: center;
+            gap: 6px;
+            margin-bottom: 4px;
             cursor: grab;
-            touch-action: none;
-            opacity: .5;
-            transition: opacity .2s ease;
+            opacity: .68;
+            transition: opacity .16s ease;
         }
         .nmcnative-floating-lyrics:hover .nmcnative-float-bar,
-        .nmcnative-floating-lyrics:focus-within .nmcnative-float-bar,
-        .nmcnative-floating-lyrics.nmcnative-float-dragging .nmcnative-float-bar {
+        .nmcnative-floating-lyrics.nmcnative-float-expanded .nmcnative-float-bar {
             opacity: 1;
         }
-        .nmcnative-floating-lyrics.nmcnative-float-dragging .nmcnative-float-bar {
-            cursor: grabbing;
-        }
-        .nmcnative-floating-lyrics .nmcnative-float-grip {
-            font-size: .75rem;
-            opacity: .7;
-        }
         .nmcnative-floating-lyrics .nmcnative-float-song {
-            flex: 1;
-            min-width: 0;
+            max-width: 220px;
             overflow: hidden;
-            font-size: .72rem;
-            text-align: left;
             text-overflow: ellipsis;
             white-space: nowrap;
+            font-size: .69rem;
+            font-weight: 500;
+            color: #86868b;
+        }
+        .nmcnative-floating-lyrics[data-nmc-theme="dark"] .nmcnative-float-song {
+            color: #98989f;
         }
         .nmcnative-floating-lyrics .nmcnative-float-btn {
-            display: grid;
-            place-items: center;
-            width: 26px;
-            height: 26px;
-            min-height: 0;
-            margin: 0;
+            appearance: none;
+            width: 22px;
+            height: 22px;
             padding: 0;
             border: 0;
-            border-radius: 50%;
-            color: inherit;
+            border-radius: 999px;
             background: transparent;
-            font-size: .74rem;
+            color: #6e6e73;
+            font-size: .68rem;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
             cursor: pointer;
         }
+        .nmcnative-floating-lyrics[data-nmc-theme="dark"] .nmcnative-float-btn {
+            color: #a1a1a8;
+        }
         .nmcnative-floating-lyrics .nmcnative-float-btn:hover {
-            background: color-mix(in srgb, var(--SmartThemeQuoteColor, #e66) 18%, transparent);
+            background: rgba(0, 0, 0, .06);
+            color: #1d1d1f;
         }
-        .nmcnative-floating-lyrics .nmcnative-float-btn[data-float-action="translation"][aria-pressed="true"] {
-            color: var(--SmartThemeQuoteColor, #e66);
-            font-weight: 700;
-        }
-        .nmcnative-floating-lyrics .nmcnative-float-btn[hidden] {
-            display: none;
+        .nmcnative-floating-lyrics[data-nmc-theme="dark"] .nmcnative-float-btn:hover {
+            background: rgba(255, 255, 255, .1);
+            color: #f5f5f7;
         }
         .nmcnative-floating-lyrics .nmcnative-float-line {
-            margin: 2px 0 0;
-            color: var(--SmartThemeQuoteColor, #e66);
-            font-size: 1.12rem;
+            margin: 0;
+            font-size: .96rem;
             font-weight: 700;
-            line-height: 1.4;
-            text-shadow: 0 1px 6px rgba(0, 0, 0, .35);
-            overflow-wrap: anywhere;
+            color: inherit;
+            line-height: 1.35;
         }
         .nmcnative-floating-lyrics .nmcnative-float-translation {
-            min-height: 1.3em;
-            margin: 3px 0 0;
-            font-size: .88rem;
-            line-height: 1.4;
-            opacity: .9;
-            overflow-wrap: anywhere;
+            margin: 2px 0 0;
+            font-size: .76rem;
+            color: #86868b;
+            line-height: 1.3;
         }
-        .nmcnative-floating-lyrics .nmcnative-float-translation.nmcnative-float-next {
-            font-size: .8rem;
-            opacity: .5;
+        .nmcnative-floating-lyrics[data-nmc-theme="dark"] .nmcnative-float-translation {
+            color: #98989f;
         }
         .nmcnative-floating-lyrics .nmcnative-float-translation:empty {
             display: none;
         }
-        @media (max-width: 700px) {
-            .nmcnative-floating-lyrics {
-                bottom: 70px;
-                padding: 4px 10px 9px;
+
+        @media (max-width: 480px) {
+            .nmcnative-floating-window {
+                top: 10px;
+                right: 10px;
+                width: calc(100vw - 20px);
+                max-height: calc(100vh - 20px);
             }
-            .nmcnative-floating-lyrics .nmcnative-float-line {
-                font-size: 1rem;
+            .nmcnative-floating-window .nmcnative-viewport {
+                padding: 14px 14px 16px;
             }
-            .nmcnative-floating-lyrics.nmcnative-float-expanded .nmcnative-float-bar {
-                opacity: 1;
+            .nmcnative-app-core .nmcnative-disc {
+                width: 122px;
+                height: 122px;
             }
-            #netease-music-companion-native .nmcnative-tab-button {
-                min-height: 44px;
-                gap: 2px;
-            }
-            #netease-music-companion-native .nmcnative-actions-3 {
-                grid-template-columns: repeat(3, minmax(0, 1fr));
-            }
-            #netease-music-companion-native .nmcnative-play-button {
-                width: 52px;
-                height: 52px;
-                min-height: 52px;
-            }
-            #netease-music-companion-native .nmcnative-icon-button {
-                width: 44px;
-                height: 44px;
-                min-height: 44px;
-            }
-            #netease-music-companion-native .nmcnative-chip {
-                min-height: 34px;
-            }
-            #netease-music-companion-native .nmcnative-connection {
-                margin-left: 0;
-            }
-        }
-        @media (prefers-reduced-motion: reduce) {
-            #netease-music-companion-native [data-playing="true"] .nmcnative-disc,
-            #netease-music-companion-native .nmcnative-connection::before {
-                animation: none;
-            }
-        }
-        @media (max-width: 700px) {
-            #netease-music-companion-native {
-                max-width: 100%;
-                margin: 6px 0 10px;
-                padding: 8px;
-                overflow-x: hidden;
-                border-radius: 10px;
-            }
-            #netease-music-companion-native .inline-drawer-header {
-                gap: 7px;
-                padding: 1px 0;
-            }
-            #netease-music-companion-native h3 {
-                font-size: .96rem;
-            }
-            #netease-music-companion-native .nmcnative-kicker {
-                margin-top: 1px;
-                font-size: .72rem;
-            }
-            #netease-music-companion-native .nmcnative-header-tail {
-                gap: 8px;
-            }
-            #netease-music-companion-native .nmcnative-tabs {
-                grid-template-columns: repeat(5, minmax(0, 1fr));
-                gap: 2px;
-                margin-bottom: 8px;
-                padding: 2px;
-            }
-            #netease-music-companion-native .nmcnative-tab-button {
-                min-height: 38px;
-                padding: 4px 2px;
-                font-size: .72rem;
-                white-space: nowrap;
-            }
-            #netease-music-companion-native .nmcnative-section {
-                margin-top: 8px;
-                padding-top: 8px;
-            }
-            #netease-music-companion-native .nmcnative-section-title {
-                margin-bottom: 7px;
-                font-size: .86rem;
-            }
-            #netease-music-companion-native .nmcnative-grid {
-                grid-template-columns: repeat(2, minmax(0, 1fr));
-            }
-            #netease-music-companion-native .nmcnative-actions,
-            #netease-music-companion-native .nmcnative-toggle-grid {
+            .nmcnative-app-core .nmcnative-grid {
                 grid-template-columns: 1fr;
-            }
-            #netease-music-companion-native .nmcnative-actions {
-                grid-template-columns: repeat(2, minmax(0, 1fr));
-                gap: 6px;
-            }
-            #netease-music-companion-native .nmcnative-row {
-                grid-template-columns: 1fr;
-                gap: 5px;
-            }
-            #netease-music-companion-native .nmcnative-row > button {
-                width: 100%;
-            }
-            #netease-music-companion-native .nmcnative-field {
-                margin-bottom: 6px;
-            }
-            #netease-music-companion-native label {
-                font-size: .72rem;
-            }
-            #netease-music-companion-native select,
-            #netease-music-companion-native input {
-                min-height: 40px;
-                font-size: .86rem;
-            }
-            #netease-music-companion-native button {
-                min-height: 42px;
-                padding: 7px 5px;
-                font-size: .78rem;
-                touch-action: manipulation;
-            }
-            #netease-music-companion-native .nmcnative-source-switch {
-                margin-bottom: 8px;
-            }
-            #netease-music-companion-native .nmcnative-source-button {
-                min-height: 36px;
-            }
-            #netease-music-companion-native .nmcnative-now-playing {
-                padding: 8px;
-            }
-            #netease-music-companion-native audio {
-                display: block;
-                max-width: 100%;
-            }
-            #netease-music-companion-native .nmcnative-lyrics {
-                max-height: 200px;
-                padding: 6px;
-            }
-            #netease-music-companion-native .nmcnative-lyric-line {
-                padding: 5px 6px;
-            }
-            #netease-music-companion-native details.nmcnative-details > summary {
-                min-height: 40px;
-                padding: 9px 8px;
-                font-size: .78rem;
-            }
-            #netease-music-companion-native .nmcnative-chat-toolbar {
-                flex-wrap: wrap;
-                gap: 5px;
-            }
-            #netease-music-companion-native .nmcnative-contact-list {
-                max-height: 116px;
-                overscroll-behavior: contain;
-            }
-            #netease-music-companion-native .nmcnative-contact-choice {
-                min-height: 40px;
-            }
-            #netease-music-companion-native .nmcnative-chat-history {
-                max-height: 240px;
-                padding: 7px;
-                overscroll-behavior: contain;
-            }
-            #netease-music-companion-native .nmcnative-chat-bubble {
-                max-width: 94%;
-                padding: 6px 8px;
-            }
-            #netease-music-companion-native .nmcnative-chat-text {
-                font-size: .8rem;
-            }
-            #netease-music-companion-native .nmcnative-playlist-list,
-            #netease-music-companion-native .nmcnative-track-list {
-                max-height: 210px;
-                overscroll-behavior: contain;
-            }
-            #netease-music-companion-native .nmcnative-message-log,
-            #netease-music-companion-native .nmcnative-comments {
-                max-height: 160px;
-                overscroll-behavior: contain;
-            }
-            #netease-music-companion-native .nmcnative-note,
-            #netease-music-companion-native .nmcnative-status-line {
-                font-size: .74rem;
-            }
-            #netease-music-companion-native .nmcnative-readonly {
-                padding-top: 8px;
             }
         }
     `;
@@ -5635,377 +6894,991 @@ function injectStyles() {
 
 function panelHtml() {
     return `
-        <div id="netease-music-companion-native">
+        <div id="netease-music-companion-native" data-nmc-theme="light">
             <div class="inline-drawer">
                 <div id="nmcnativeDrawerHeader" class="inline-drawer-toggle inline-drawer-header" role="button" tabindex="0" aria-expanded="false">
-                    <div class="nmcnative-header-copy">
-                        <div class="nmcnative-title-row">
-                            <h3>网易云音乐</h3>
-                            <span class="nmcnative-header-badge">NATIVE</span>
-                        </div>
-                        <p class="nmcnative-kicker" data-nmcnative-char-template="播放器 · 一起听 · {char}歌单">播放器 · 一起听 · 角色歌单</p>
-                    </div>
-                    <div class="nmcnative-header-tail">
-                        <span id="nmcnativeStatusDot" class="nmcnative-status-dot" aria-label="登录状态"></span>
-                        <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down" aria-hidden="true"></div>
-                    </div>
+                    <b>网易云音乐</b>
+                    <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down" aria-hidden="true"></div>
                 </div>
 
                 <div class="inline-drawer-content">
-            <div class="nmcnative-tabs" role="tablist" aria-label="Netease Music Companion">
-                <button id="nmcnativeTabPlayer" class="nmcnative-tab-button active" type="button" data-nmcnative-tab="player"><i class="fa-solid fa-headphones" aria-hidden="true"></i><span>播放器</span></button>
-                <button id="nmcnativeTabTogether" class="nmcnative-tab-button" type="button" data-nmcnative-tab="together"><i class="fa-solid fa-user-group" aria-hidden="true"></i><span>一起听</span></button>
-                <button id="nmcnativeTabPlaylists" class="nmcnative-tab-button" type="button" data-nmcnative-tab="playlists"><i class="fa-solid fa-list-ul" aria-hidden="true"></i><span>歌单</span></button>
-                <button id="nmcnativeTabPrompts" class="nmcnative-tab-button" type="button" data-nmcnative-tab="prompts"><i class="fa-solid fa-pen-nib" aria-hidden="true"></i><span>提示词</span></button>
-                <button id="nmcnativeTabAccount" class="nmcnative-tab-button" type="button" data-nmcnative-tab="account"><i class="fa-solid fa-user-gear" aria-hidden="true"></i><span>账号</span></button>
-            </div>
-            <div id="nmcnativeOperationStatus" class="nmcnative-message">所有生成均在后台完成，不会写入聊天历史。</div>
-            <section class="nmcnative-section nmcnative-first-section" data-nmcnative-panel="account" data-active="false">
-                <div class="nmcnative-card">
-                    <p class="nmcnative-card-title"><i class="fa-solid fa-circle-user" aria-hidden="true"></i> 当前账号</p>
-                    <div class="nmcnative-field">
-                        <label for="nmcnativeAccountSelect">选择账号</label>
-                        <select id="nmcnativeAccountSelect"></select>
-                    </div>
-                    <p id="nmcnativeLoginState" class="nmcnative-status-line">正在读取账号状态...</p>
-                    <div class="nmcnative-actions">
-                        <button id="nmcnativeQrLogin" class="nmcnative-primary" type="button"><i class="fa-solid fa-qrcode" aria-hidden="true"></i> 扫码登录</button>
-                        <button id="nmcnativeCheckStatus" type="button"><i class="fa-solid fa-rotate" aria-hidden="true"></i> 检查状态</button>
-                    </div>
-                </div>
-                <div class="nmcnative-card">
-                    <p class="nmcnative-card-title"><i class="fa-solid fa-users-gear" aria-hidden="true"></i> 管理账号</p>
-                    <div class="nmcnative-actions nmcnative-actions-3">
-                        <button id="nmcnativeAddAccount" type="button"><i class="fa-solid fa-plus" aria-hidden="true"></i> 添加</button>
-                        <button id="nmcnativeRenameAccount" type="button"><i class="fa-solid fa-pen" aria-hidden="true"></i> 重命名</button>
-                        <button id="nmcnativeDeleteAccount" class="nmcnative-danger" type="button"><i class="fa-solid fa-trash" aria-hidden="true"></i> 删除</button>
-                    </div>
-                    <button id="nmcnativeLogout" class="nmcnative-wide-button nmcnative-quiet" type="button"><i class="fa-solid fa-right-from-bracket" aria-hidden="true"></i> 退出当前账号登录</button>
-                </div>
-                <details class="nmcnative-details">
-                    <summary>高级：后端地址</summary>
-                    <div class="nmcnative-field">
-                        <label for="nmcnativeBackendUrl">后端地址</label>
-                        <input id="nmcnativeBackendUrl" type="text" spellcheck="false">
-                    </div>
-                    <p class="nmcnative-note">一般无需修改，默认 /api/plugins/netease-music-native。</p>
-                </details>
-            </section>
-
-            <section id="nmcnativeQrPanel" class="nmcnative-qr" hidden>
-                <strong id="nmcnativeQrTitle">扫码登录</strong>
-                <img id="nmcnativeQrImage" alt="网易云音乐登录二维码">
-                <p id="nmcnativeQrStatus" class="nmcnative-status-line">正在生成二维码...</p>
-                <div class="nmcnative-grid">
-                    <button id="nmcnativeRefreshQr" type="button">刷新二维码</button>
-                    <button id="nmcnativeCloseQr" type="button">关闭</button>
-                </div>
-            </section>
-
-            <section class="nmcnative-section" data-nmcnative-panel="player" data-active="true">
-                <div id="nmcnativeNowPlaying" class="nmcnative-now-playing" data-playing="false">
-                    <div class="nmcnative-hero-head">
-                        <div class="nmcnative-disc" aria-hidden="true"><i class="fa-solid fa-music"></i></div>
-                        <div class="nmcnative-hero-copy">
-                            <p id="nmcnativePlayerSong" class="nmcnative-song-title">尚未载入歌曲</p>
-                            <p id="nmcnativePlayerArtist" class="nmcnative-song-artist">从下方歌单或搜索中选一首歌</p>
+                    <div class="nmcnative-st-bar">
+                        <div id="nmcnativeOpenFloatingBtn" class="menu_button menu_button_icon interactable" tabindex="0" role="button">
+                            <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i>
+                            <span id="nmcnativeOpenFloatingLabel">打开音乐悬浮窗</span>
                         </div>
+                        <span class="nmcnative-st-status">
+                            <span id="nmcnativeStStatusDot" class="nmcnative-st-dot" data-online="false"></span>
+                            <span id="nmcnativeStStatusText">未登录</span>
+                        </span>
                     </div>
+
+                    <div class="nmcnative-st-checks">
+                        <label class="checkbox_label" for="nmcnativeOptFloatingBall">
+                            <input id="nmcnativeOptFloatingBall" type="checkbox">
+                            <span>启用桌面音乐悬浮球（可拖动迷你胶囊，点击展开美化悬浮窗）</span>
+                        </label>
+                        <label class="checkbox_label" for="nmcnativeOptQrEntry">
+                            <input id="nmcnativeOptQrEntry" type="checkbox">
+                            <span>在输入框上方（QR 快捷栏）显示音乐入口</span>
+                        </label>
+                        <label class="checkbox_label" for="nmcnativeOptWandEntry">
+                            <input id="nmcnativeOptWandEntry" type="checkbox">
+                            <span>在魔法棒菜单（扩展菜单）显示音乐入口</span>
+                        </label>
+                        <label class="checkbox_label" for="nmcnativeOptInlinePanel">
+                            <input id="nmcnativeOptInlinePanel" type="checkbox">
+                            <span>在当前插件栏内嵌显示操作面板</span>
+                        </label>
+                    </div>
+
                     <audio id="nmcnativePlayerAudio" preload="metadata"></audio>
-                    <div class="nmcnative-seek-row">
-                        <input id="nmcnativePlayerSeek" type="range" min="0" max="0" step="0.1" value="0" aria-label="播放进度">
-                        <span id="nmcnativePlayerTime" class="nmcnative-player-time">0:00 / 0:00</span>
-                    </div>
-                    <div class="nmcnative-transport">
-                        <button id="nmcnativePlayerPrevious" class="nmcnative-icon-button" type="button" title="上一首" aria-label="上一首"><i class="fa-solid fa-backward-step" aria-hidden="true"></i></button>
-                        <button id="nmcnativePlayerToggle" class="nmcnative-play-button" type="button" title="播放" aria-label="播放" disabled><i class="fa-solid fa-play" aria-hidden="true"></i></button>
-                        <button id="nmcnativePlayerNext" class="nmcnative-icon-button" type="button" title="下一首" aria-label="下一首"><i class="fa-solid fa-forward-step" aria-hidden="true"></i></button>
-                    </div>
-                    <div class="nmcnative-chip-row">
-                        <button id="nmcnativeLyricTranslationToggle" class="nmcnative-chip" type="button" aria-pressed="true" title="外语歌曲显示中文翻译"><i class="fa-solid fa-language" aria-hidden="true"></i> 中文翻译</button>
-                        <button id="nmcnativeFloatingLyricsToggle" class="nmcnative-chip" type="button" aria-pressed="false" title="在页面上显示悬浮歌词"><i class="fa-solid fa-closed-captioning" aria-hidden="true"></i> 悬浮歌词</button>
-                        <button id="nmcnativePlayTogetherSong" class="nmcnative-chip" type="button" title="播放一起听房间里的当前歌曲"><i class="fa-solid fa-user-group" aria-hidden="true"></i> 同步一起听</button>
-                    </div>
-                </div>
 
-                <div id="nmcnativePlayerLyrics" class="nmcnative-lyrics">
-                    <p class="nmcnative-lyrics-empty">播放或选择歌曲后显示歌词</p>
-                </div>
+                    <div id="nmcnativeDockedNotice" class="nmcnative-st-docked-notice" hidden>
+                        <span>音乐面板正在悬浮窗中运行</span>
+                        <div id="nmcnativeDockBackBtn" class="menu_button interactable" tabindex="0" role="button">收回此处</div>
+                    </div>
 
-                <p class="nmcnative-subsection-title"><i class="fa-solid fa-compact-disc" aria-hidden="true"></i> 选歌</p>
-                <div class="nmcnative-source-switch" role="tablist" aria-label="歌曲来源">
-                    <button id="nmcnativeSourcePlaylist" class="nmcnative-source-button active" type="button" data-nmcnative-player-source="playlist" aria-selected="true"><i class="fa-solid fa-list-ul" aria-hidden="true"></i> 我的歌单</button>
-                    <button id="nmcnativeSourceSearch" class="nmcnative-source-button" type="button" data-nmcnative-player-source="search" aria-selected="false"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> 搜索歌曲</button>
-                </div>
-
-                <div data-nmcnative-player-source-panel="playlist" data-active="true">
-                    <div class="nmcnative-field">
-                        <label for="nmcnativePlayerPlaylistSearch">筛选歌单</label>
-                        <input id="nmcnativePlayerPlaylistSearch" type="search" placeholder="歌单名或创建者">
-                    </div>
-                    <p id="nmcnativePlayerPlaylistSummary" class="nmcnative-list-summary">尚未读取歌单</p>
-                    <div id="nmcnativePlayerPlaylistList" class="nmcnative-playlist-list" role="listbox" aria-label="账号歌单">
-                        <p class="nmcnative-list-empty">正在读取歌单...</p>
-                    </div>
-                    <select id="nmcnativePlayerPlaylist" hidden aria-hidden="true">
-                        <option value="">— 刷新歌单后选择 —</option>
-                    </select>
-                    <p class="nmcnative-minor-title">歌曲列表</p>
-                    <div class="nmcnative-field">
-                        <label for="nmcnativePlayerTrackSearch">筛选歌曲</label>
-                        <input id="nmcnativePlayerTrackSearch" type="search" placeholder="歌曲、歌手或专辑">
-                    </div>
-                    <p id="nmcnativePlayerTrackSummary" class="nmcnative-list-summary">尚未读取歌曲</p>
-                    <div id="nmcnativePlayerTrackList" class="nmcnative-track-list" role="listbox" aria-label="歌单歌曲">
-                        <p class="nmcnative-list-empty">选择歌单后显示歌曲</p>
-                    </div>
-                    <select id="nmcnativePlayerPlaylistTrack" hidden aria-hidden="true">
-                        <option value="">— 先读取歌单 —</option>
-                    </select>
-                </div>
-
-                <div data-nmcnative-player-source-panel="search" data-active="false">
-                    <div class="nmcnative-row">
-                        <div class="nmcnative-field">
-                            <label for="nmcnativePlayerSearchInput">歌曲、歌手或关键词</label>
-                            <input id="nmcnativePlayerSearchInput" type="search" placeholder="例如：夏夜晚风">
+                    <div id="nmcnativeDockedHost" class="nmcnative-docked-host">
+                        <hr class="sysHR">
+                        <div id="nmcnativeAppCore" class="nmcnative-app-core">
+                    <div class="nmcnative-viewport">
+                        <div id="nmcnativeOnboardingCard" class="nmcnative-onboarding">
+                            <div class="nmcnative-onboarding-copy">
+                                <p class="nmcnative-onboarding-title">登录网易云音乐</p>
+                                <p class="nmcnative-onboarding-desc">手机扫码即可同步歌单与播放曲库</p>
+                            </div>
+                            <button id="nmcnativeQuickQrLogin" class="nmcnative-btn-ink" type="button">扫码登录</button>
                         </div>
-                        <button id="nmcnativePlayerSearch" type="button">搜索</button>
-                    </div>
-                    <select id="nmcnativePlayerSearchResults" hidden aria-hidden="true">
-                        <option value="">— 先搜索歌曲 —</option>
-                    </select>
-                    <div id="nmcnativePlayerSearchList" class="nmcnative-track-list" role="listbox" aria-label="搜索结果">
-                        <p class="nmcnative-list-empty">搜索后点击歌曲即可播放</p>
-                    </div>
-                </div>
 
-                <p class="nmcnative-subsection-title"><i class="fa-solid fa-sliders" aria-hidden="true"></i> 更多</p>
-                <details class="nmcnative-details">
-                    <summary><i class="fa-regular fa-comment-dots" aria-hidden="true"></i> 歌曲评论</summary>
-                    <div class="nmcnative-actions">
-                        <button id="nmcnativeLoadSongComments" type="button">读取评论</button>
-                        <button id="nmcnativeCharacterSongComment" type="button" data-nmcnative-char-template="以 {char} 身份评论">以角色身份评论</button>
-                    </div>
-                    <p class="nmcnative-note">生成评论时会读取当前歌曲的完整歌词与翻译，不会只根据歌名评价。</p>
-                    <p id="nmcnativeGeneratedComment" class="nmcnative-status-line"></p>
-                    <div id="nmcnativeSongComments" class="nmcnative-comments">
-                        <p class="nmcnative-comment-empty">载入歌曲后可读取评论</p>
-                    </div>
-                </details>
+                        <section id="nmcnativeQrPanel" class="nmcnative-qr" hidden>
+                            <strong id="nmcnativeQrTitle">手机网易云扫码登录</strong>
+                            <img id="nmcnativeQrImage" alt="网易云音乐登录二维码">
+                            <p id="nmcnativeQrStatus" class="nmcnative-status-line">正在生成二维码...</p>
+                            <div class="nmcnative-actions">
+                                <button id="nmcnativeRefreshQr" type="button">刷新二维码</button>
+                                <button id="nmcnativeCloseQr" type="button">关闭</button>
+                            </div>
+                        </section>
 
-                <details class="nmcnative-details">
-                    <summary data-nmcnative-char-template="播放与 {char} 设置">播放与角色设置</summary>
-                    <div class="nmcnative-toggle-grid">
-                        <label class="nmcnative-toggle"><input id="nmcnativeContinuousPlayback" type="checkbox"> 连续播放</label>
-                        <label class="nmcnative-toggle"><input id="nmcnativeCharacterAutoSelect" type="checkbox"> <span data-nmcnative-char-template="{char} 自动选下一首">角色自动选下一首</span></label>
-                        <label class="nmcnative-toggle"><input id="nmcnativeFloatingLyrics" type="checkbox"> 悬浮歌词</label>
-                        <label class="nmcnative-toggle"><input id="nmcnativeLyricTranslation" type="checkbox"> 显示歌词翻译</label>
-                        <label class="nmcnative-toggle nmcnative-toggle-wide"><input id="nmcnativeConversationTools" type="checkbox"> <span data-nmcnative-char-template="允许 {char} 在对话中调用网易云工具">允许角色在对话中调用网易云工具</span></label>
-                    </div>
-                    <p class="nmcnative-note" data-nmcnative-char-template="{char} 的后台生成会沿用当前 SillyTavern 预设，并完整读取绑定的主世界书与附加世界书。对话工具仍需在 SillyTavern 的 Function Calling 设置中启用。">角色的后台生成会沿用当前 SillyTavern 预设，并完整读取绑定的主世界书与附加世界书。对话工具仍需在 SillyTavern 的 Function Calling 设置中启用。</p>
-                </details>
+                        <div id="nmcnativeOperationStatus" class="nmcnative-message"></div>
 
-                <details id="nmcnativeSecondaryAiDetails" class="nmcnative-details">
-                    <summary>副 AI API（可选）</summary>
-                    <div class="nmcnative-toggle-grid">
-                        <label class="nmcnative-toggle nmcnative-toggle-wide"><input id="nmcnativeSecondaryAiEnabled" type="checkbox"> 启用副 API</label>
+                        <section class="nmcnative-section" data-nmcnative-panel="player" data-active="true">
+                            <div id="nmcnativeNowPlaying" class="nmcnative-now-playing" data-playing="false">
+                                <div class="nmcnative-artwork-stage">
+                                    <div id="nmcnativePlayerCover" class="nmcnative-disc" aria-hidden="true"><i class="fa-solid fa-music"></i></div>
+                                </div>
+                                <div class="nmcnative-hero-copy">
+                                    <p id="nmcnativePlayerSong" class="nmcnative-song-title">未在播放</p>
+                                    <p id="nmcnativePlayerArtist" class="nmcnative-song-artist">轻点下方歌单或搜索曲目开始播放</p>
+                                </div>
+                                <div class="nmcnative-seek-row">
+                                    <input id="nmcnativePlayerSeek" type="range" min="0" max="0" step="0.1" value="0" aria-label="播放进度">
+                                    <div class="nmcnative-time-row">
+                                        <span id="nmcnativePlayerCurrentTime" class="nmcnative-player-time">0:00</span>
+                                        <span id="nmcnativePlayerTime" class="nmcnative-player-time">0:00</span>
+                                    </div>
+                                </div>
+                                <div class="nmcnative-transport-bar">
+                                    <button id="nmcnativeLyricTranslationToggle" class="nmcnative-mini-toggle" type="button" aria-pressed="true" title="显示外语歌词翻译">译</button>
+                                    <div class="nmcnative-transport">
+                                        <button id="nmcnativePlayerPrevious" class="nmcnative-icon-button" type="button" title="上一首" aria-label="上一首"><i class="fa-solid fa-backward-step" aria-hidden="true"></i></button>
+                                        <button id="nmcnativePlayerToggle" class="nmcnative-play-button" type="button" title="播放" aria-label="播放" disabled><i class="fa-solid fa-play" aria-hidden="true"></i></button>
+                                        <button id="nmcnativePlayerNext" class="nmcnative-icon-button" type="button" title="下一首" aria-label="下一首"><i class="fa-solid fa-forward-step" aria-hidden="true"></i></button>
+                                    </div>
+                                    <button id="nmcnativeFloatingLyricsToggle" class="nmcnative-mini-toggle" type="button" aria-pressed="false" title="在聊天界面显示悬浮歌词">词</button>
+                                </div>
+                                <div class="nmcnative-together-sync-wrap">
+                                    <button id="nmcnativePlayTogetherSong" class="nmcnative-pill-ghost" type="button" hidden>同步播放房间曲目</button>
+                                </div>
+                            </div>
+
+                            <div id="nmcnativePlayerLyrics" class="nmcnative-lyrics" hidden>
+                                <p class="nmcnative-lyrics-empty">暂无歌词</p>
+                            </div>
+
+                            <div class="nmcnative-library-bar">
+                                <h4 class="nmcnative-shelf-title">资料库</h4>
+                                <div class="nmcnative-source-switch" role="tablist" aria-label="点歌方式">
+                                    <button id="nmcnativeSourcePlaylist" class="nmcnative-source-button active" type="button" data-nmcnative-player-source="playlist" aria-selected="true">歌单</button>
+                                    <button id="nmcnativeSourceSearch" class="nmcnative-source-button" type="button" data-nmcnative-player-source="search" aria-selected="false">搜索</button>
+                                </div>
+                            </div>
+
+                            <div data-nmcnative-player-source-panel="playlist" data-active="true">
+                                <span id="nmcnativePlayerPlaylistSummary" class="nmcnative-sr-meta" hidden></span>
+                                <div id="nmcnativePlayerPlaylistSearchField" class="nmcnative-compact-search" hidden>
+                                    <input id="nmcnativePlayerPlaylistSearch" type="search" placeholder="筛选歌单..." aria-label="筛选歌单">
+                                </div>
+                                <div id="nmcnativePlayerPlaylistList" class="nmcnative-playlist-shelf" role="listbox" aria-label="账号歌单">
+                                    <p class="nmcnative-list-empty">登录后显示歌单</p>
+                                </div>
+                                <select id="nmcnativePlayerPlaylist" hidden aria-hidden="true">
+                                    <option value="">— 刷新歌单后选择 —</option>
+                                </select>
+
+                                <div class="nmcnative-tracklist-head">
+                                    <span id="nmcnativePlayerTrackSummary" class="nmcnative-tracklist-title">曲目</span>
+                                    <div id="nmcnativePlayerTrackSearchField" class="nmcnative-inline-filter" hidden>
+                                        <input id="nmcnativePlayerTrackSearch" type="search" placeholder="搜索歌单内曲目" aria-label="筛选歌曲">
+                                    </div>
+                                </div>
+                                <div id="nmcnativePlayerTrackList" class="nmcnative-track-list" role="listbox" aria-label="歌单歌曲">
+                                    <p class="nmcnative-list-empty">选择上方歌单查看曲目</p>
+                                </div>
+                                <select id="nmcnativePlayerPlaylistTrack" hidden aria-hidden="true">
+                                    <option value="">— 先读取歌单 —</option>
+                                </select>
+                            </div>
+
+                            <div data-nmcnative-player-source-panel="search" data-active="false">
+                                <div class="nmcnative-search-bar">
+                                    <i class="fa-solid fa-magnifying-glass nmcnative-search-icon" aria-hidden="true"></i>
+                                    <input id="nmcnativePlayerSearchInput" type="search" placeholder="搜索歌曲、歌手或专辑" aria-label="搜索歌曲关键词">
+                                    <button id="nmcnativePlayerSearch" class="nmcnative-search-submit" type="button">搜索</button>
+                                </div>
+                                <select id="nmcnativePlayerSearchResults" hidden aria-hidden="true">
+                                    <option value="">— 先搜索歌曲 —</option>
+                                </select>
+                                <div id="nmcnativePlayerSearchList" class="nmcnative-track-list" role="listbox" aria-label="搜索结果">
+                                    <p class="nmcnative-list-empty">输入关键词搜索曲库</p>
+                                </div>
+                            </div>
+
+                            <div class="nmcnative-sheet-group">
+                                <details class="nmcnative-sheet">
+                                    <summary>歌曲评论</summary>
+                                    <div class="nmcnative-sheet-body">
+                                        <div class="nmcnative-actions">
+                                            <button id="nmcnativeLoadSongComments" type="button">查看热评</button>
+                                            <button id="nmcnativeCharacterSongComment" class="nmcnative-btn-ink" type="button" data-nmcnative-char-template="让 {char} 写乐评">让角色写乐评</button>
+                                        </div>
+                                        <p id="nmcnativeGeneratedComment" class="nmcnative-status-line"></p>
+                                        <div id="nmcnativeSongComments" class="nmcnative-comments">
+                                            <p class="nmcnative-comment-empty">播放歌曲后可加载热评</p>
+                                        </div>
+                                    </div>
+                                </details>
+
+                                <details id="nmcnativeSecondaryAiDetails" class="nmcnative-sheet">
+                                    <summary>播放偏好与副 AI</summary>
+                                    <div class="nmcnative-sheet-body">
+                                        <div class="nmcnative-toggle-list">
+                                            <label class="nmcnative-toggle"><input id="nmcnativeContinuousPlayback" type="checkbox"><span>自动连播</span></label>
+                                            <label class="nmcnative-toggle"><input id="nmcnativeCharacterAutoSelect" type="checkbox"><span data-nmcnative-char-template="由 {char} 挑选下一首">由角色挑选下一首</span></label>
+                                            <label class="nmcnative-toggle"><input id="nmcnativeFloatingLyrics" type="checkbox"><span>聊天页悬浮歌词</span></label>
+                                            <label class="nmcnative-toggle"><input id="nmcnativeLyricTranslation" type="checkbox"><span>显示外语歌词翻译</span></label>
+                                            <label class="nmcnative-toggle"><input id="nmcnativeConversationTools" type="checkbox"><span data-nmcnative-char-template="允许 {char} 在对话中点歌（工具调用）">允许角色在对话中点歌（工具调用）</span></label>
+                                        </div>
+                                        <div class="nmcnative-sub-divider"></div>
+                                        <div class="nmcnative-toggle-list">
+                                            <label class="nmcnative-toggle"><input id="nmcnativeSecondaryAiEnabled" type="checkbox"><span>启用独立副 AI 接口</span></label>
+                                        </div>
+                                        <div class="nmcnative-grid">
+                                            <div class="nmcnative-field nmcnative-field-wide">
+                                                <label for="nmcnativeSecondaryAiUrl">API URL</label>
+                                                <input id="nmcnativeSecondaryAiUrl" type="url" spellcheck="false" placeholder="https://example.com/v1">
+                                            </div>
+                                            <div class="nmcnative-field nmcnative-field-wide">
+                                                <label for="nmcnativeSecondaryAiKey">API Key</label>
+                                                <input id="nmcnativeSecondaryAiKey" type="password" autocomplete="off">
+                                            </div>
+                                            <div class="nmcnative-field">
+                                                <label for="nmcnativeSecondaryAiModel">模型</label>
+                                                <input id="nmcnativeSecondaryAiModel" type="text" spellcheck="false" list="nmcnativeSecondaryAiModels" placeholder="模型 ID">
+                                                <datalist id="nmcnativeSecondaryAiModels"></datalist>
+                                            </div>
+                                            <div class="nmcnative-field">
+                                                <label for="nmcnativeSecondaryAiMaxTokens">最大长度</label>
+                                                <input id="nmcnativeSecondaryAiMaxTokens" type="number" min="64" max="8192" step="64" value="512">
+                                            </div>
+                                        </div>
+                                        <div class="nmcnative-check-pills">
+                                            <label class="nmcnative-check-pill"><input id="nmcnativeSecondaryAiPlaylist" type="checkbox"><span>挑歌</span></label>
+                                            <label class="nmcnative-check-pill"><input id="nmcnativeSecondaryAiAutoNext" type="checkbox"><span>连播</span></label>
+                                            <label class="nmcnative-check-pill"><input id="nmcnativeSecondaryAiComment" type="checkbox"><span>乐评</span></label>
+                                            <label class="nmcnative-check-pill"><input id="nmcnativeSecondaryAiPrivate" type="checkbox"><span>私信</span></label>
+                                        </div>
+                                        <button id="nmcnativeSecondaryAiSave" class="nmcnative-wide-button" type="button">保存并测试副 AI</button>
+                                        <p id="nmcnativeSecondaryAiStatus" class="nmcnative-status-line">默认使用酒馆主 AI</p>
+                                    </div>
+                                </details>
+                            </div>
+                        </section>
+
+                        <section class="nmcnative-section" data-nmcnative-panel="playlists" data-active="false">
+                            <div class="nmcnative-editorial-hero">
+                                <p class="nmcnative-eyebrow">FOR YOU</p>
+                                <h4 class="nmcnative-editorial-title" data-nmcnative-char-template="让 {char} 为你挑歌">让角色为你挑歌</h4>
+                                <p class="nmcnative-editorial-sub" data-nmcnative-char-template="根据 {char} 的音乐品味与近期对话，自动挑选曲目并存入网易云">根据角色音乐品味与近期对话，自动挑选曲目并存入网易云</p>
+                                <button id="nmcnativeCreateByPersona" class="nmcnative-btn-ink" type="button" data-nmcnative-char-template="由 {char} 新建歌单">由角色新建歌单</button>
+                            </div>
+
+                            <div class="nmcnative-hairline"></div>
+
+                            <div class="nmcnative-shelf-block">
+                                <div class="nmcnative-shelf-head">
+                                    <h4 class="nmcnative-shelf-title">添至已有歌单</h4>
+                                    <span id="nmcnativeTargetPlaylistStatus" class="nmcnative-shelf-caption" data-selected="false">点选下方歌单封面</span>
+                                </div>
+                                <span id="nmcnativeTargetPlaylistSummary" hidden></span>
+                                <div id="nmcnativeTargetPlaylistSearchField" class="nmcnative-compact-search" hidden>
+                                    <input id="nmcnativeTargetPlaylistSearch" type="search" placeholder="筛选歌单..." aria-label="筛选目标歌单">
+                                </div>
+                                <div id="nmcnativeTargetPlaylistList" class="nmcnative-playlist-shelf" role="listbox" aria-label="目标歌单">
+                                    <p class="nmcnative-list-empty">登录后显示歌单</p>
+                                </div>
+                                <select id="nmcnativeTargetPlaylist" hidden aria-hidden="true">
+                                    <option value="">— 选择一个已有歌单 —</option>
+                                </select>
+                                <button id="nmcnativeAddToCurrent" class="nmcnative-wide-button" type="button" disabled data-nmcnative-char-template="让 {char} 往该歌单加新歌">让角色往该歌单加新歌</button>
+                            </div>
+                        </section>
+
+                        <section id="nmcnativeTogetherSection" class="nmcnative-section" data-nmcnative-panel="together" data-active="false">
+                            <p id="nmcnativeTogetherDisabled" class="nmcnative-module-disabled">需在插件 config.json 开启 enableTogetherListen 并填写 user_netease_id 后使用。</p>
+
+                            <div class="nmcnative-room-stage">
+                                <div class="nmcnative-room-head">
+                                    <span id="nmcnativeTogetherCover" class="nmcnative-room-cover" aria-hidden="true"><i class="fa-solid fa-headphones"></i></span>
+                                    <div class="nmcnative-room-copy">
+                                        <p id="nmcnativeTogetherRoom" class="nmcnative-room-title">未加入房间</p>
+                                        <p id="nmcnativeTogetherSong" class="nmcnative-room-sub">开启房间后可同步双端听歌进度</p>
+                                        <p id="nmcnativeTogetherServiceState" class="nmcnative-room-meta">免客户端模式</p>
+                                    </div>
+                                </div>
+                                <div class="nmcnative-transport nmcnative-room-transport">
+                                    <button id="nmcnativeTogetherPrevious" class="nmcnative-icon-button" type="button" title="上一首" aria-label="房间上一首"><i class="fa-solid fa-backward-step" aria-hidden="true"></i></button>
+                                    <button id="nmcnativeTogetherToggle" class="nmcnative-play-button nmcnative-play-sm" data-paused="true" type="button" title="播放/暂停" aria-label="暂停/播放"><i class="fa-solid fa-play" aria-hidden="true"></i><i class="fa-solid fa-pause" aria-hidden="true"></i></button>
+                                    <button id="nmcnativeTogetherNext" class="nmcnative-icon-button" type="button" title="下一首" aria-label="房间下一首"><i class="fa-solid fa-forward-step" aria-hidden="true"></i></button>
+                                </div>
+                                <div class="nmcnative-pill-row">
+                                    <button id="nmcnativeCreateRoom" class="nmcnative-btn-ink" type="button">开启一起听</button>
+                                    <button id="nmcnativeToggleSongPolling" type="button">同步歌曲</button>
+                                    <button id="nmcnativeSpeakSong" type="button" data-nmcnative-char-template="让 {char} 聊这首">让角色聊这首</button>
+                                    <button id="nmcnativeLeaveRoom" class="nmcnative-text-danger" type="button">离开</button>
+                                </div>
+                                <p id="nmcnativeCharComment" class="nmcnative-status-line"></p>
+                            </div>
+
+                            <div class="nmcnative-sheet-group">
+                                <details id="nmcnativeInviteDetails" class="nmcnative-sheet">
+                                    <summary>邀请链接与加入房间</summary>
+                                    <div class="nmcnative-sheet-body">
+                                        <div class="nmcnative-field">
+                                            <label for="nmcnativeTogetherMode">房间模式</label>
+                                            <select id="nmcnativeTogetherMode">
+                                                <option value="local">免客户端模式（推荐）</option>
+                                                <option value="native">联动网易云桌面客户端</option>
+                                            </select>
+                                        </div>
+                                        <p class="nmcnative-status-line"><a id="nmcnativeInviteLink" class="nmcnative-invite" target="_blank" rel="noopener noreferrer">尚未创建邀请链接</a></p>
+                                        <div class="nmcnative-actions">
+                                            <button id="nmcnativeCopyInvite" type="button" disabled>复制链接</button>
+                                            <button id="nmcnativeSendInviteDm" type="button">发至我的私信</button>
+                                        </div>
+                                        <div class="nmcnative-field">
+                                            <label for="nmcnativeTogetherLink">加入他人房间</label>
+                                            <input id="nmcnativeTogetherLink" type="text" spellcheck="false" placeholder="粘贴一起听分享链接或房间号">
+                                        </div>
+                                        <button id="nmcnativeJoinRoom" class="nmcnative-wide-button" type="button">加入房间</button>
+                                        <button id="nmcnativeJoinRoomById" type="button" hidden>按房间号加入</button>
+                                    </div>
+                                </details>
+
+                                <details id="nmcnativeRoomPlaylistDetails" class="nmcnative-sheet">
+                                    <summary>房间播放队列</summary>
+                                    <div class="nmcnative-sheet-body">
+                                        <div class="nmcnative-chat-toolbar">
+                                            <span id="nmcnativeTogetherPlaylistState" class="nmcnative-shelf-caption">未加载队列</span>
+                                            <button id="nmcnativeRefreshRoomPlaylist" class="nmcnative-btn-mini" type="button">刷新</button>
+                                        </div>
+                                        <div class="nmcnative-compact-search">
+                                            <input id="nmcnativeTogetherPlaylistSearch" type="search" placeholder="筛选房间歌曲..." aria-label="筛选房间歌曲">
+                                        </div>
+                                        <div id="nmcnativeTogetherPlaylistList" class="nmcnative-track-list" role="listbox" aria-label="一起听房间歌曲">
+                                            <p class="nmcnative-list-empty">加入房间后刷新查看</p>
+                                        </div>
+                                        <select id="nmcnativeTogetherPlaylist" hidden aria-hidden="true">
+                                            <option value="">— 刷新房间歌单后选择 —</option>
+                                        </select>
+                                        <div class="nmcnative-actions">
+                                            <button id="nmcnativeAddToRoomPlaylist" type="button">加入当前歌</button>
+                                            <button id="nmcnativePlayRoomSong" class="nmcnative-btn-ink" type="button">播放选中曲目</button>
+                                        </div>
+                                    </div>
+                                </details>
+
+                                <details id="nmcnativeTogetherReplyDetails" class="nmcnative-sheet" open>
+                                    <summary data-nmcnative-char-template="网易云私信 · {char} 陪聊">网易云私信陪聊</summary>
+                                    <div class="nmcnative-sheet-body">
+                                        <div class="nmcnative-chat-toolbar">
+                                            <span id="nmcnativeTogetherMessageState" class="nmcnative-shelf-caption">选择联系人查看对话</span>
+                                            <button id="nmcnativeRefreshTogetherMessages" class="nmcnative-btn-mini" type="button">刷新</button>
+                                        </div>
+                                        <div id="nmcnativeTogetherMessageContacts" class="nmcnative-contact-list" role="listbox" aria-label="网易云私信联系人">
+                                            <p class="nmcnative-list-empty">暂无私信联系人</p>
+                                        </div>
+                                        <div id="nmcnativeTogetherMessageHistory" class="nmcnative-chat-history" aria-live="polite">
+                                            <p class="nmcnative-list-empty">选择联系人加载聊天记录</p>
+                                        </div>
+                                        <label class="nmcnative-toggle">
+                                            <input id="nmcnativeTogetherIncludeLyrics" type="checkbox">
+                                            <span>回复时结合正在听的歌词</span>
+                                        </label>
+                                        <div class="nmcnative-actions">
+                                            <button id="nmcnativeGenerateTogetherReply" class="nmcnative-btn-ink" type="button" data-nmcnative-char-template="让 {char} 回复私信">让角色回复私信</button>
+                                            <button id="nmcnativeResendTogetherReply" type="button" data-nmcnative-char-template="重发上一条" disabled>重发上一条</button>
+                                        </div>
+                                        <div id="nmcnativeTogetherMessageLog" class="nmcnative-message-log" aria-live="polite"></div>
+                                        <p id="nmcnativeTogetherReplyContext" class="nmcnative-note" hidden></p>
+                                    </div>
+                                </details>
+                            </div>
+                        </section>
+
+                        <section class="nmcnative-section" data-nmcnative-panel="account" data-active="false">
+                            <div class="nmcnative-plain-block">
+                                <h4 class="nmcnative-shelf-title">账号</h4>
+                                <div class="nmcnative-field">
+                                    <label for="nmcnativeAccountSelect">当前账号</label>
+                                    <select id="nmcnativeAccountSelect"></select>
+                                </div>
+                                <p id="nmcnativeLoginState" class="nmcnative-status-line">正在读取账号状态...</p>
+                                <div class="nmcnative-actions">
+                                    <button id="nmcnativeQrLogin" class="nmcnative-btn-ink" type="button">扫码登录</button>
+                                    <button id="nmcnativeCheckStatus" type="button">刷新状态</button>
+                                </div>
+                            </div>
+
+                            <div class="nmcnative-sheet-group">
+                                <details class="nmcnative-sheet">
+                                    <summary>多账号管理</summary>
+                                    <div class="nmcnative-sheet-body">
+                                        <div class="nmcnative-actions nmcnative-actions-3">
+                                            <button id="nmcnativeAddAccount" type="button">新增账号</button>
+                                            <button id="nmcnativeRenameAccount" type="button">修改备注</button>
+                                            <button id="nmcnativeDeleteAccount" class="nmcnative-text-danger" type="button">删除</button>
+                                        </div>
+                                        <button id="nmcnativeLogout" class="nmcnative-wide-button" type="button">退出当前账号</button>
+                                    </div>
+                                </details>
+
+                                <details class="nmcnative-sheet">
+                                    <summary>连接信息与后端地址</summary>
+                                    <div class="nmcnative-sheet-body">
+                                        <div class="nmcnative-meta-kv">
+                                            <span>活动槽位：<strong id="nmcnativeActiveLabel">—</strong></span>
+                                            <span>目标歌单：<strong id="nmcnativeCurrentPlaylist">未选歌单</strong></span>
+                                            <span id="nmcnativeConnectionState" class="nmcnative-connection">正在连接...</span>
+                                        </div>
+                                        <div class="nmcnative-field">
+                                            <label for="nmcnativeBackendUrl">后端地址</label>
+                                            <input id="nmcnativeBackendUrl" type="text" spellcheck="false">
+                                        </div>
+                                    </div>
+                                </details>
+                            </div>
+                        </section>
+
+                        <section class="nmcnative-section" data-nmcnative-panel="prompts" data-active="false">
+                            <div class="nmcnative-plain-block">
+                                <h4 class="nmcnative-shelf-title">语气风格</h4>
+                                <div class="nmcnative-field">
+                                    <select id="nmcnativePromptGroup" aria-label="选择语气方案"></select>
+                                </div>
+                                <p id="nmcnativePromptGroupSummary" class="nmcnative-note">完全顺应角色原本性格与亲疏分寸，不额外加戏，适合绝大多数角色卡。</p>
+                            </div>
+
+                            <div class="nmcnative-hairline"></div>
+
+                            <div class="nmcnative-plain-block">
+                                <div class="nmcnative-shelf-head">
+                                    <h4 class="nmcnative-shelf-title">功能模板</h4>
+                                    <button id="nmcnativePromptReset" class="nmcnative-link-btn" type="button">恢复默认</button>
+                                </div>
+                                <div class="nmcnative-field">
+                                    <select id="nmcnativePromptKey" aria-label="选择要查看或修改的功能"></select>
+                                </div>
+                                <p id="nmcnativePromptDescription" class="nmcnative-note"></p>
+                                <textarea id="nmcnativePromptText" class="nmcnative-prompt-text" rows="8" spellcheck="false" aria-label="提示词内容"></textarea>
+                                <p id="nmcnativePromptVars" class="nmcnative-note"></p>
+                                <p id="nmcnativePromptState" class="nmcnative-status-line"></p>
+                            </div>
+
+                            <div class="nmcnative-sheet-group">
+                                <details class="nmcnative-sheet">
+                                    <summary>方案管理与导入导出</summary>
+                                    <div class="nmcnative-sheet-body">
+                                        <div class="nmcnative-actions nmcnative-actions-3">
+                                            <button id="nmcnativePromptGroupNew" type="button">新建副本</button>
+                                            <button id="nmcnativePromptGroupRename" type="button">重命名</button>
+                                            <button id="nmcnativePromptGroupDelete" class="nmcnative-text-danger" type="button">删除</button>
+                                        </div>
+                                        <div class="nmcnative-actions nmcnative-actions-3">
+                                            <button id="nmcnativePromptExport" type="button">导出当前</button>
+                                            <button id="nmcnativePromptExportAll" type="button">导出全部</button>
+                                            <button id="nmcnativePromptImport" class="nmcnative-btn-ink" type="button">导入</button>
+                                        </div>
+                                        <input id="nmcnativePromptImportFile" type="file" accept=".json,application/json" hidden>
+                                    </div>
+                                </details>
+                            </div>
+                        </section>
                     </div>
-                    <div class="nmcnative-grid">
-                        <div class="nmcnative-field nmcnative-field-wide">
-                            <label for="nmcnativeSecondaryAiUrl">API URL</label>
-                            <input id="nmcnativeSecondaryAiUrl" type="url" spellcheck="false" placeholder="https://example.com/v1">
+
+                    <nav class="nmcnative-tabbar" role="tablist" aria-label="Netease Music Companion">
+                        <button id="nmcnativeTabPlayer" class="nmcnative-tab-button active" type="button" data-nmcnative-tab="player">
+                            <i class="fa-solid fa-play" aria-hidden="true"></i>
+                            <span>播放</span>
+                        </button>
+                        <button id="nmcnativeTabPlaylists" class="nmcnative-tab-button" type="button" data-nmcnative-tab="playlists">
+                            <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                            <span>挑歌</span>
+                        </button>
+                        <button id="nmcnativeTabTogether" class="nmcnative-tab-button" type="button" data-nmcnative-tab="together">
+                            <i class="fa-solid fa-headphones" aria-hidden="true"></i>
+                            <span>一起听</span>
+                        </button>
+                        <button id="nmcnativeTabAccount" class="nmcnative-tab-button" type="button" data-nmcnative-tab="account">
+                            <i class="fa-regular fa-user" aria-hidden="true"></i>
+                            <span>账号</span>
+                        </button>
+                        <button id="nmcnativeTabPrompts" class="nmcnative-tab-button" type="button" data-nmcnative-tab="prompts">
+                            <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+                            <span>提示词</span>
+                        </button>
+                    </nav>
                         </div>
-                        <div class="nmcnative-field nmcnative-field-wide">
-                            <label for="nmcnativeSecondaryAiKey">API Key</label>
-                            <input id="nmcnativeSecondaryAiKey" type="password" autocomplete="off">
-                        </div>
-                        <div class="nmcnative-field">
-                            <label for="nmcnativeSecondaryAiModel">模型名</label>
-                            <input id="nmcnativeSecondaryAiModel" type="text" spellcheck="false" list="nmcnativeSecondaryAiModels" placeholder="模型 ID">
-                            <datalist id="nmcnativeSecondaryAiModels"></datalist>
-                        </div>
-                        <div class="nmcnative-field">
-                            <label for="nmcnativeSecondaryAiMaxTokens">最大输出 Token</label>
-                            <input id="nmcnativeSecondaryAiMaxTokens" type="number" min="64" max="8192" step="64" value="512">
-                        </div>
                     </div>
-                    <p class="nmcnative-note">选择由副 API 执行的任务；失败时自动回退酒馆主 AI。</p>
-                    <div class="nmcnative-toggle-grid">
-                        <label class="nmcnative-toggle"><input id="nmcnativeSecondaryAiPlaylist" type="checkbox"> 歌单策划与选歌</label>
-                        <label class="nmcnative-toggle"><input id="nmcnativeSecondaryAiAutoNext" type="checkbox"> 自动下一首</label>
-                        <label class="nmcnative-toggle"><input id="nmcnativeSecondaryAiComment" type="checkbox"> 歌曲评论</label>
-                        <label class="nmcnative-toggle"><input id="nmcnativeSecondaryAiPrivate" type="checkbox"> 私信回复</label>
-                    </div>
-                    <button id="nmcnativeSecondaryAiSave" class="nmcnative-primary nmcnative-wide-button" type="button">保存并测试</button>
-                    <p id="nmcnativeSecondaryAiStatus" class="nmcnative-status-line">未启用，全部任务使用酒馆主 AI。</p>
-                </details>
-            </section>
-
-            <section id="nmcnativeTogetherSection" class="nmcnative-section" data-nmcnative-panel="together" data-active="false">
-                <p id="nmcnativeTogetherDisabled" class="nmcnative-module-disabled">一起听当前未启用。将 config.json 中的 enableTogetherListen 改为 true 并重启 SillyTavern 后即可使用。</p>
-                <div class="nmcnative-room-card">
-                    <div class="nmcnative-room-head">
-                        <span class="nmcnative-room-icon" aria-hidden="true"><i class="fa-solid fa-user-group"></i></span>
-                        <div class="nmcnative-hero-copy">
-                            <p id="nmcnativeTogetherRoom" class="nmcnative-song-title">未加入房间</p>
-                            <p id="nmcnativeTogetherSong" class="nmcnative-song-artist">暂无歌曲信息</p>
-                        </div>
-                    </div>
-                    <div class="nmcnative-transport">
-                        <button id="nmcnativeTogetherPrevious" class="nmcnative-icon-button" type="button" title="房间上一首" aria-label="房间上一首"><i class="fa-solid fa-backward-step" aria-hidden="true"></i></button>
-                        <button id="nmcnativeTogetherToggle" class="nmcnative-play-button" type="button" title="暂停/播放" aria-label="暂停/播放"><i class="fa-solid fa-play" aria-hidden="true"></i><i class="fa-solid fa-pause" aria-hidden="true"></i></button>
-                        <button id="nmcnativeTogetherNext" class="nmcnative-icon-button" type="button" title="房间下一首" aria-label="房间下一首"><i class="fa-solid fa-forward-step" aria-hidden="true"></i></button>
-                    </div>
-                    <p id="nmcnativeTogetherServiceState" class="nmcnative-status-line">当前创建方式：本地逆向</p>
-                </div>
-                <div class="nmcnative-actions">
-                    <button id="nmcnativeCreateRoom" class="nmcnative-primary" type="button"><i class="fa-solid fa-plus" aria-hidden="true"></i> 创建房间</button>
-                    <button id="nmcnativeLeaveRoom" class="nmcnative-danger" type="button"><i class="fa-solid fa-door-open" aria-hidden="true"></i> 离开房间</button>
-                    <button id="nmcnativeToggleSongPolling" type="button"><i class="fa-solid fa-rotate" aria-hidden="true"></i> 刷新当前歌曲</button>
-                    <button id="nmcnativeRefreshRoomPlaylist" type="button"><i class="fa-solid fa-list" aria-hidden="true"></i> 刷新房间歌单</button>
-                    <button id="nmcnativeSpeakSong" class="nmcnative-wide-button" type="button" data-nmcnative-char-template="让 {char} 私信说说这首歌">让角色说说这首歌</button>
-                </div>
-                <p id="nmcnativeCharComment" class="nmcnative-status-line"></p>
-                <p class="nmcnative-subsection-title"><i class="fa-solid fa-sliders" aria-hidden="true"></i> 房间与私信</p>
-
-                <details class="nmcnative-details">
-                    <summary>房间歌单</summary>
-                    <div class="nmcnative-field">
-                        <label for="nmcnativeTogetherPlaylistSearch">筛选房间歌曲</label>
-                        <input id="nmcnativeTogetherPlaylistSearch" type="search" placeholder="歌曲、歌手或专辑">
-                    </div>
-                    <p id="nmcnativeTogetherPlaylistState" class="nmcnative-status-line">房间歌单尚未读取</p>
-                    <div id="nmcnativeTogetherPlaylistList" class="nmcnative-track-list" role="listbox" aria-label="一起听房间歌曲">
-                        <p class="nmcnative-list-empty">刷新房间歌单后显示歌曲</p>
-                    </div>
-                    <select id="nmcnativeTogetherPlaylist" hidden aria-hidden="true">
-                        <option value="">— 刷新房间歌单后选择 —</option>
-                    </select>
-                    <div class="nmcnative-actions">
-                        <button id="nmcnativeAddToRoomPlaylist" type="button">添加播放器选中歌曲</button>
-                        <button id="nmcnativePlayRoomSong" class="nmcnative-primary" type="button">播放选中歌曲</button>
-                    </div>
-                </details>
-
-                <details class="nmcnative-details">
-                    <summary>邀请与加入</summary>
-                    <div class="nmcnative-field">
-                        <label for="nmcnativeTogetherMode">创建方式</label>
-                        <select id="nmcnativeTogetherMode">
-                            <option value="local">本地逆向</option>
-                            <option value="native">独立原生服务</option>
-                        </select>
-                    </div>
-                    <div class="nmcnative-field">
-                        <label for="nmcnativeTogetherLink">分享链接或房间 ID</label>
-                        <input id="nmcnativeTogetherLink" type="text" spellcheck="false" placeholder="粘贴网易云一起听分享链接或房间 ID">
-                    </div>
-                    <p class="nmcnative-status-line"><a id="nmcnativeInviteLink" class="nmcnative-invite" target="_blank" rel="noopener noreferrer">尚未创建邀请链接</a></p>
-                    <div class="nmcnative-actions">
-                        <button id="nmcnativeJoinRoom" type="button">加入分享房间</button>
-                        <button id="nmcnativeJoinRoomById" type="button">按房间号加入</button>
-                        <button id="nmcnativeCopyInvite" type="button" disabled>复制链接</button>
-                        <button id="nmcnativeSendInviteDm" type="button">发送邀请到私信</button>
-                    </div>
-                    <p class="nmcnative-note">支持当前分享链接和旧版房间 ID。</p>
-                </details>
-
-                <details id="nmcnativeTogetherReplyDetails" class="nmcnative-details">
-                    <summary data-nmcnative-char-template="{char} 私信回复">角色私信回复</summary>
-                    <div class="nmcnative-chat-toolbar">
-                        <span id="nmcnativeTogetherMessageState" class="nmcnative-list-summary">正在读取网易云私信...</span>
-                        <button id="nmcnativeRefreshTogetherMessages" type="button">刷新聊天记录</button>
-                    </div>
-                    <p id="nmcnativeTogetherReplyContext" class="nmcnative-note" data-nmcnative-char-template="读取你在网易云平台的私信记录，{char} 会结合聊天内容、绑定人设和预设生成 1–3 段回复，并合并为一条多段私信发送。是否参考当前歌曲歌词由下方开关决定。">读取你在网易云平台的私信记录，角色会结合聊天内容、绑定人设和预设生成 1–3 段回复，并合并为一条多段私信发送。是否参考当前歌曲歌词由下方开关决定。</p>
-                    <label class="nmcnative-toggle nmcnative-toggle-wide">
-                        <input id="nmcnativeTogetherIncludeLyrics" type="checkbox">
-                        <span>私信生成时参考当前歌曲歌词与翻译</span>
-                    </label>
-                    <div id="nmcnativeTogetherMessageContacts" class="nmcnative-contact-list" role="listbox" aria-label="网易云私信联系人">
-                        <p class="nmcnative-list-empty">正在读取联系人...</p>
-                    </div>
-                    <div id="nmcnativeTogetherMessageHistory" class="nmcnative-chat-history" aria-live="polite">
-                        <p class="nmcnative-list-empty">选择联系人后显示聊天记录</p>
-                    </div>
-                    <button id="nmcnativeGenerateTogetherReply" class="nmcnative-primary nmcnative-wide-button" type="button" data-nmcnative-char-template="让 {char} 回应并发送">让角色回应并发送</button>
-                    <button id="nmcnativeResendTogetherReply" class="nmcnative-wide-button" type="button" data-nmcnative-char-template="重发最近生成内容（{char}）" disabled>重发最近生成内容（角色）</button>
-                    <div id="nmcnativeTogetherMessageLog" class="nmcnative-message-log" aria-live="polite"></div>
-                    <p class="nmcnative-note">网易云连续私信接口存在发送频率限制，因此多段内容会写入同一条消息，并保留空行分段。如果生成成功但网易云没有显示，可点击“重发最近生成内容”。</p>
-                </details>
-            </section>
-
-            <section class="nmcnative-section" data-nmcnative-panel="playlists" data-active="false">
-                <div class="nmcnative-card nmcnative-intro-card">
-                    <p class="nmcnative-card-title"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> <span data-nmcnative-char-template="让 {char} 帮你挑歌">让角色帮你挑歌</span></p>
-                    <p class="nmcnative-note">“新建歌单”按角色人设生成新歌单；先在下方选中一个歌单，再点“为当前歌单加歌”。</p>
-                    <div class="nmcnative-actions">
-                        <button id="nmcnativeCreateByPersona" class="nmcnative-primary" type="button"><i class="fa-solid fa-plus" aria-hidden="true"></i> 新建歌单</button>
-                        <button id="nmcnativeAddToCurrent" type="button"><i class="fa-solid fa-square-plus" aria-hidden="true"></i> 为当前歌单加歌</button>
-                    </div>
-                </div>
-                <p class="nmcnative-subsection-title"><i class="fa-solid fa-list-ul" aria-hidden="true"></i> 目标歌单</p>
-                <div class="nmcnative-field">
-                    <label for="nmcnativeTargetPlaylistSearch">筛选目标歌单</label>
-                    <input id="nmcnativeTargetPlaylistSearch" type="search" placeholder="歌单名或创建者">
-                </div>
-                <p id="nmcnativeTargetPlaylistSummary" class="nmcnative-list-summary">尚未读取歌单</p>
-                <div id="nmcnativeTargetPlaylistList" class="nmcnative-playlist-list nmcnative-target-playlist-list" role="listbox" aria-label="目标歌单">
-                    <p class="nmcnative-list-empty">正在读取歌单...</p>
-                </div>
-                <select id="nmcnativeTargetPlaylist" hidden aria-hidden="true">
-                        <option value="">— 选择一个已有歌单 —</option>
-                </select>
-                <p id="nmcnativeTargetPlaylistStatus" class="nmcnative-status-line">尚未选择目标歌单</p>
-            </section>
-
-            <section class="nmcnative-section" data-nmcnative-panel="prompts" data-active="false">
-                <div class="nmcnative-card">
-                    <p class="nmcnative-card-title"><i class="fa-solid fa-layer-group" aria-hidden="true"></i> 提示词分组</p>
-                    <div class="nmcnative-field">
-                        <label for="nmcnativePromptGroup">当前使用的分组</label>
-                        <select id="nmcnativePromptGroup"></select>
-                    </div>
-                    <div class="nmcnative-actions nmcnative-actions-3">
-                        <button id="nmcnativePromptGroupNew" type="button"><i class="fa-solid fa-plus" aria-hidden="true"></i> 新建</button>
-                        <button id="nmcnativePromptGroupRename" type="button"><i class="fa-solid fa-pen" aria-hidden="true"></i> 重命名</button>
-                        <button id="nmcnativePromptGroupDelete" class="nmcnative-danger" type="button"><i class="fa-solid fa-trash" aria-hidden="true"></i> 删除</button>
-                    </div>
-                    <p class="nmcnative-note">新建分组会复制当前分组的内容。「默认」分组不能改名或删除；切换分组后立即对所有生成任务生效。</p>
-                </div>
-                <div class="nmcnative-card">
-                    <p class="nmcnative-card-title"><i class="fa-solid fa-pen-nib" aria-hidden="true"></i> 编辑提示词</p>
-                    <div class="nmcnative-field">
-                        <label for="nmcnativePromptKey">任务</label>
-                        <select id="nmcnativePromptKey"></select>
-                    </div>
-                    <p id="nmcnativePromptDescription" class="nmcnative-note"></p>
-                    <textarea id="nmcnativePromptText" class="nmcnative-prompt-text" rows="12" spellcheck="false" aria-label="提示词内容"></textarea>
-                    <p id="nmcnativePromptVars" class="nmcnative-note"></p>
-                    <p id="nmcnativePromptState" class="nmcnative-status-line"></p>
-                    <button id="nmcnativePromptReset" class="nmcnative-wide-button nmcnative-quiet" type="button"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> 恢复这一项的默认内容</button>
-                </div>
-                <div class="nmcnative-card">
-                    <p class="nmcnative-card-title"><i class="fa-solid fa-file-export" aria-hidden="true"></i> 导入与导出</p>
-                    <div class="nmcnative-actions nmcnative-actions-3">
-                        <button id="nmcnativePromptExport" type="button"><i class="fa-solid fa-download" aria-hidden="true"></i> 导出当前</button>
-                        <button id="nmcnativePromptExportAll" type="button"><i class="fa-solid fa-box-archive" aria-hidden="true"></i> 导出全部</button>
-                        <button id="nmcnativePromptImport" class="nmcnative-primary" type="button"><i class="fa-solid fa-upload" aria-hidden="true"></i> 导入</button>
-                    </div>
-                    <input id="nmcnativePromptImportFile" type="file" accept=".json,application/json" hidden>
-                    <p class="nmcnative-note">导出的 JSON 只包含提示词文本，不含账号、Cookie 或 API Key，可以直接分享给别人。导入会新增分组，不会覆盖你已有的分组。</p>
-                </div>
-            </section>
-
-            <footer class="nmcnative-readonly">
-                <span title="活动账号"><i class="fa-solid fa-user" aria-hidden="true"></i> <span id="nmcnativeActiveLabel">—</span></span>
-                <span title="当前歌单"><i class="fa-solid fa-list-ul" aria-hidden="true"></i> <span id="nmcnativeCurrentPlaylist">未设置</span></span>
-                <span id="nmcnativeConnectionState" class="nmcnative-connection">等待连接后端...</span>
-            </footer>
                 </div>
             </div>
         </div>
     `;
+}
+
+function isFloatingWindowOpen() {
+    const win = element('nmcnativeFloatingWindow');
+    return Boolean(win && !win.hidden);
+}
+
+function applyFloatingWindowPosition(node) {
+    const position = extension_settings[EXTENSION_KEY]?.floatingWindowPosition;
+    if (!position) {
+        node.style.left = '';
+        node.style.top = '';
+        node.style.right = '';
+        node.classList.remove('nmcnative-win-placed');
+        return;
+    }
+    const width = Math.min(node.offsetWidth || 392, window.innerWidth);
+    const height = Math.min(node.offsetHeight || 520, window.innerHeight);
+    const maxX = Math.max(8, window.innerWidth - width - 8);
+    const maxY = Math.max(8, window.innerHeight - Math.min(height, 120));
+    node.style.right = 'auto';
+    node.style.left = `${Math.min(Math.max(8, position.x), maxX)}px`;
+    node.style.top = `${Math.min(Math.max(8, position.y), maxY)}px`;
+    node.classList.add('nmcnative-win-placed');
+}
+
+function ensureFloatingWindow() {
+    let win = element('nmcnativeFloatingWindow');
+    if (win) {
+        return win;
+    }
+    win = document.createElement('div');
+    win.id = 'nmcnativeFloatingWindow';
+    win.className = 'nmcnative-floating-window';
+    win.dataset.nmcTheme = extension_settings[EXTENSION_KEY]?.uiTheme === 'dark' ? 'dark' : 'light';
+    win.hidden = true;
+    win.setAttribute('role', 'dialog');
+    win.setAttribute('aria-label', '网易云音乐悬浮窗');
+    win.innerHTML = `
+        <div id="nmcnativeFloatingWinBar" class="nmcnative-win-bar">
+            <div class="nmcnative-brand">
+                <h3>Music</h3>
+                <span class="nmcnative-brand-sub">网易云</span>
+            </div>
+            <div class="nmcnative-header-tail">
+                <span id="nmcnativeStatusDot" class="nmcnative-status-dot" aria-label="登录状态"></span>
+                <span id="nmcnativeHeaderStatus" class="nmcnative-header-status" data-online="false">未登录</span>
+                <button id="nmcnativeThemeToggle" class="nmcnative-theme-toggle" type="button" title="切换到黑夜模式" aria-label="切换到黑夜模式" aria-pressed="false"><i class="fa-solid fa-moon" aria-hidden="true"></i></button>
+                <button id="nmcnativeCloseFloatingBtn" class="nmcnative-win-close" type="button" title="收起悬浮窗" aria-label="收起悬浮窗"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+            </div>
+        </div>
+        <div id="nmcnativeFloatingBodyHost" class="nmcnative-win-body"></div>
+    `;
+    document.body.append(win);
+
+    const bar = win.querySelector('#nmcnativeFloatingWinBar');
+    let drag = null;
+    bar.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || event.target.closest('button')) {
+            return;
+        }
+        const rect = win.getBoundingClientRect();
+        drag = { id: event.pointerId, dx: event.clientX - rect.left, dy: event.clientY - rect.top };
+        bar.setPointerCapture(event.pointerId);
+        win.classList.add('nmcnative-win-dragging');
+        event.preventDefault();
+    });
+    bar.addEventListener('pointermove', event => {
+        if (!drag || drag.id !== event.pointerId) {
+            return;
+        }
+        extension_settings[EXTENSION_KEY].floatingWindowPosition = {
+            x: Math.round(event.clientX - drag.dx),
+            y: Math.round(event.clientY - drag.dy),
+        };
+        applyFloatingWindowPosition(win);
+    });
+    const endDrag = event => {
+        if (!drag || drag.id !== event.pointerId) {
+            return;
+        }
+        drag = null;
+        win.classList.remove('nmcnative-win-dragging');
+        saveSettingsDebounced();
+    };
+    bar.addEventListener('pointerup', endDrag);
+    bar.addEventListener('pointercancel', endDrag);
+    bar.addEventListener('dblclick', event => {
+        if (event.target.closest('button')) {
+            return;
+        }
+        extension_settings[EXTENSION_KEY].floatingWindowPosition = null;
+        applyFloatingWindowPosition(win);
+        saveSettingsDebounced();
+    });
+
+    win.querySelector('#nmcnativeThemeToggle')?.addEventListener('click', event => {
+        event.stopPropagation();
+        const current = win.dataset.nmcTheme;
+        applyUiTheme(current === 'dark' ? 'light' : 'dark');
+    });
+    win.querySelector('#nmcnativeCloseFloatingBtn')?.addEventListener('click', event => {
+        event.stopPropagation();
+        setFloatingWindowOpen(false);
+    });
+
+    applyUiTheme(extension_settings[EXTENSION_KEY]?.uiTheme, { persist: false });
+    return win;
+}
+
+function applyFloatingBallPosition(node) {
+    const position = extension_settings[EXTENSION_KEY]?.floatingBallPosition;
+    if (!position) {
+        node.style.left = '';
+        node.style.top = '';
+        node.style.right = '';
+        node.style.bottom = '';
+        node.classList.remove('nmcnative-ball-placed');
+        return;
+    }
+    const width = node.offsetWidth || 136;
+    const height = node.offsetHeight || 42;
+    const maxX = Math.max(6, window.innerWidth - width - 6);
+    const maxY = Math.max(6, window.innerHeight - height - 6);
+    node.style.right = 'auto';
+    node.style.bottom = 'auto';
+    node.style.left = `${Math.min(Math.max(6, position.x), maxX)}px`;
+    node.style.top = `${Math.min(Math.max(6, position.y), maxY)}px`;
+    node.classList.add('nmcnative-ball-placed');
+}
+
+function ensureFloatingBall() {
+    let ball = element('nmcnativeFloatingBall');
+    if (ball) {
+        return ball;
+    }
+    ball = document.createElement('div');
+    ball.id = 'nmcnativeFloatingBall';
+    ball.className = 'nmcnative-floating-ball';
+    ball.dataset.nmcTheme = extension_settings[EXTENSION_KEY]?.uiTheme === 'dark' ? 'dark' : 'light';
+    ball.dataset.playing = 'false';
+    ball.dataset.windowOpen = 'false';
+    ball.hidden = true;
+    ball.innerHTML = `
+        <button id="nmcnativeFloatingBallOpen" class="nmcnative-ball-main" type="button" title="打开/收起网易云音乐悬浮窗" aria-label="打开网易云音乐悬浮窗">
+            <span id="nmcnativeBallCover" class="nmcnative-ball-cover" aria-hidden="true"><i class="fa-solid fa-music"></i></span>
+            <span id="nmcnativeBallTitle" class="nmcnative-ball-title">网易云</span>
+            <span class="nmcnative-ball-eq" aria-hidden="true"><i></i><i></i><i></i></span>
+        </button>
+        <button id="nmcnativeFloatingBallPlay" class="nmcnative-ball-play" type="button" title="播放/暂停" aria-label="播放/暂停" hidden>
+            <i class="fa-solid fa-play" aria-hidden="true"></i>
+        </button>
+    `;
+    document.body.append(ball);
+
+    let drag = null;
+    let suppressClick = false;
+    ball.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || event.target.closest('#nmcnativeFloatingBallPlay')) {
+            return;
+        }
+        const rect = ball.getBoundingClientRect();
+        drag = {
+            id: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            dx: event.clientX - rect.left,
+            dy: event.clientY - rect.top,
+            moved: false,
+        };
+    });
+    ball.addEventListener('pointermove', event => {
+        if (!drag || drag.id !== event.pointerId) {
+            return;
+        }
+        if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 5) {
+            drag.moved = true;
+            suppressClick = true;
+            ball.setPointerCapture(event.pointerId);
+            ball.classList.add('nmcnative-ball-dragging');
+        }
+        if (drag.moved) {
+            extension_settings[EXTENSION_KEY].floatingBallPosition = {
+                x: Math.round(event.clientX - drag.dx),
+                y: Math.round(event.clientY - drag.dy),
+            };
+            applyFloatingBallPosition(ball);
+        }
+    });
+    const endBallDrag = event => {
+        if (!drag || drag.id !== event.pointerId) {
+            return;
+        }
+        const wasMoved = drag.moved;
+        drag = null;
+        ball.classList.remove('nmcnative-ball-dragging');
+        if (wasMoved) {
+            saveSettingsDebounced();
+            window.setTimeout(() => {
+                suppressClick = false;
+            }, 60);
+        }
+    };
+    ball.addEventListener('pointerup', endBallDrag);
+    ball.addEventListener('pointercancel', endBallDrag);
+
+    ball.querySelector('#nmcnativeFloatingBallOpen')?.addEventListener('click', event => {
+        if (suppressClick) {
+            event.preventDefault();
+            event.stopPropagation();
+            suppressClick = false;
+            return;
+        }
+        toggleFloatingWindow();
+    });
+    ball.querySelector('#nmcnativeFloatingBallPlay')?.addEventListener('click', event => {
+        event.stopPropagation();
+        const audio = element('nmcnativePlayerAudio');
+        if (!audio?.src) {
+            toggleFloatingWindow();
+            return;
+        }
+        if (audio.paused) {
+            void audio.play().catch(error => setMessage(error?.message || '播放失败', 'error'));
+        } else {
+            audio.pause();
+        }
+    });
+
+    applyFloatingBallPosition(ball);
+    return ball;
+}
+
+function syncPanelMounting() {
+    const core = element('nmcnativeAppCore');
+    const dockedHost = element('nmcnativeDockedHost');
+    const dockedNotice = element('nmcnativeDockedNotice');
+    const openLabel = element('nmcnativeOpenFloatingLabel');
+    if (!core || !dockedHost) {
+        return;
+    }
+    const wantOpen = extension_settings[EXTENSION_KEY]?.floatingWindowOpen === true;
+    const inlineEnabled = extension_settings[EXTENSION_KEY]?.inlinePanel !== false;
+    const win = ensureFloatingWindow();
+    const floatHost = element('nmcnativeFloatingBodyHost');
+
+    if (wantOpen && floatHost) {
+        if (core.parentElement !== floatHost) {
+            floatHost.append(core);
+        }
+        win.hidden = false;
+        applyFloatingWindowPosition(win);
+        dockedHost.hidden = true;
+        if (dockedNotice) {
+            dockedNotice.hidden = false;
+        }
+        if (openLabel) {
+            openLabel.textContent = '收起音乐悬浮窗';
+        }
+    } else {
+        win.hidden = true;
+        if (core.parentElement !== dockedHost) {
+            dockedHost.append(core);
+        }
+        dockedHost.hidden = !inlineEnabled;
+        if (dockedNotice) {
+            dockedNotice.hidden = true;
+        }
+        if (openLabel) {
+            openLabel.textContent = '打开音乐悬浮窗';
+        }
+    }
+    updateExternalPlayerWidgets();
+}
+
+function setFloatingWindowOpen(open, { persist = true } = {}) {
+    if (extension_settings[EXTENSION_KEY]) {
+        extension_settings[EXTENSION_KEY].floatingWindowOpen = Boolean(open);
+        if (persist) {
+            saveSettingsDebounced();
+        }
+    }
+    syncPanelMounting();
+    if (open && extension_settings[EXTENSION_KEY]?.activeTab === 'together') {
+        startMessagePolling();
+        if (element('nmcnativeTogetherMode')?.value === 'native' || state.inTogetherRoom) {
+            startTogetherPolling();
+        }
+    }
+}
+
+function toggleFloatingWindow() {
+    setFloatingWindowOpen(!isFloatingWindowOpen());
+}
+
+function syncFloatingBall() {
+    const enabled = extension_settings[EXTENSION_KEY]?.floatingBall !== false;
+    if (!enabled) {
+        const existing = element('nmcnativeFloatingBall');
+        if (existing) {
+            existing.hidden = true;
+        }
+        return;
+    }
+    const ball = ensureFloatingBall();
+    ball.hidden = false;
+    applyFloatingBallPosition(ball);
+    updateExternalPlayerWidgets();
+}
+
+function bindInteractiveActivate(node, handler) {
+    node.addEventListener('click', handler);
+    node.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            handler(event);
+        }
+    });
+}
+
+function createQrEntryButton() {
+    let btn = element('nmcnativeQrEntryBtn');
+    if (btn) {
+        return btn;
+    }
+    btn = document.createElement('div');
+    btn.id = 'nmcnativeQrEntryBtn';
+    btn.className = 'qr--button menu_button interactable nmcnative-qr-entry';
+    btn.tabIndex = 0;
+    btn.setAttribute('role', 'button');
+    btn.title = '打开/收起网易云音乐悬浮窗';
+    btn.innerHTML = `
+        <i class="fa-solid fa-music" aria-hidden="true"></i>
+        <span class="nmcnative-qr-label">网易云</span>
+        <span class="nmcnative-qr-live" aria-hidden="true"></span>
+    `;
+    bindInteractiveActivate(btn, event => {
+        event.stopPropagation();
+        toggleFloatingWindow();
+    });
+    return btn;
+}
+
+function syncQrBarEntry() {
+    if (state.qrSyncing) {
+        return;
+    }
+    state.qrSyncing = true;
+    try {
+        const enabled = extension_settings[EXTENSION_KEY]?.qrBarEntry !== false;
+        if (!enabled) {
+            if (state.qrObserver) {
+                state.qrObserver.disconnect();
+                state.qrObserver = null;
+            }
+            element('nmcnativeQrEntryBtn')?.remove();
+            element('nmcnativeQrFallbackBar')?.remove();
+            return;
+        }
+
+        const qrBar = document.getElementById('qr--bar');
+        const sendForm = document.getElementById('send_form');
+        const btn = createQrEntryButton();
+        const qrBarVisible = Boolean(
+            qrBar
+            && window.getComputedStyle(qrBar).display !== 'none'
+            && !qrBar.hidden,
+        );
+
+        if (qrBarVisible) {
+            element('nmcnativeQrFallbackBar')?.remove();
+            const host = qrBar.querySelector('.qr--buttons') || qrBar;
+            if (btn.parentElement !== host) {
+                host.append(btn);
+            }
+            if (!state.qrObserver) {
+                state.qrObserver = new MutationObserver(() => {
+                    if (!element('nmcnativeQrEntryBtn')?.isConnected) {
+                        syncQrBarEntry();
+                    }
+                });
+                state.qrObserver.observe(qrBar, { childList: true, subtree: true });
+            }
+        } else if (sendForm) {
+            let fallback = element('nmcnativeQrFallbackBar');
+            if (!fallback) {
+                fallback = document.createElement('div');
+                fallback.id = 'nmcnativeQrFallbackBar';
+                fallback.className = 'qr--bar nmcnative-qr-fallback-bar';
+                sendForm.prepend(fallback);
+            }
+            if (btn.parentElement !== fallback) {
+                fallback.append(btn);
+            }
+        }
+    } finally {
+        state.qrSyncing = false;
+    }
+}
+
+function syncWandMenuEntry() {
+    const enabled = extension_settings[EXTENSION_KEY]?.wandMenuEntry !== false;
+    if (!enabled) {
+        element('nmcnativeWandMenuItem')?.remove();
+        return;
+    }
+    const menu = document.getElementById('extensionsMenu');
+    if (!menu) {
+        return;
+    }
+    let item = element('nmcnativeWandMenuItem');
+    if (!item) {
+        item = document.createElement('div');
+        item.id = 'nmcnativeWandMenuItem';
+        item.className = 'list-group-item flex-container flexGap5 interactable nmcnative-wand-item';
+        item.tabIndex = 0;
+        item.setAttribute('role', 'button');
+        item.innerHTML = `
+            <div class="fa-solid fa-music extensionsMenuExtensionButton" aria-hidden="true"></div>
+            <span>网易云音乐</span>
+        `;
+        bindInteractiveActivate(item, event => {
+            event.stopPropagation();
+            setFloatingWindowOpen(true);
+            if (window.jQuery) {
+                window.jQuery('#extensionsMenu').hide();
+            } else {
+                menu.style.display = 'none';
+            }
+        });
+    }
+    if (item.parentElement !== menu) {
+        menu.append(item);
+    }
+}
+
+function updateExternalPlayerWidgets() {
+    const audio = element('nmcnativePlayerAudio');
+    const playing = Boolean(audio?.src && !audio.paused);
+    const song = state.playerSong;
+    const winOpen = isFloatingWindowOpen();
+
+    const ball = element('nmcnativeFloatingBall');
+    if (ball) {
+        ball.dataset.playing = String(playing);
+        ball.dataset.hasSong = String(Boolean(song));
+        ball.dataset.windowOpen = String(winOpen);
+        const titleEl = element('nmcnativeBallTitle');
+        if (titleEl) {
+            titleEl.textContent = song?.name || '网易云';
+        }
+        const coverKey = `${song?.id || ''}|${song?.coverUrl || ''}`;
+        if (ball.dataset.coverKey !== coverKey) {
+            ball.dataset.coverKey = coverKey;
+            renderArtworkSlot(element('nmcnativeBallCover'), song?.coverUrl, 'fa-music');
+        }
+        const playBtn = element('nmcnativeFloatingBallPlay');
+        if (playBtn) {
+            playBtn.hidden = !audio?.src;
+            playBtn.title = playing ? '暂停' : '播放';
+            playBtn.setAttribute('aria-label', playBtn.title);
+            playBtn.innerHTML = `<i class="fa-solid ${playing ? 'fa-pause' : 'fa-play'}" aria-hidden="true"></i>`;
+        }
+    }
+
+    const qrBtn = element('nmcnativeQrEntryBtn');
+    if (qrBtn) {
+        qrBtn.dataset.playing = String(playing);
+        qrBtn.dataset.windowOpen = String(winOpen);
+        qrBtn.title = song?.name
+            ? `网易云音乐 · ${song.name}${playing ? '（播放中）' : ''}`
+            : '打开/收起网易云音乐悬浮窗';
+    }
+}
+
+function syncExternalEntries() {
+    const settings = extension_settings[EXTENSION_KEY] || {};
+    const optBall = element('nmcnativeOptFloatingBall');
+    const optQr = element('nmcnativeOptQrEntry');
+    const optWand = element('nmcnativeOptWandEntry');
+    const optInline = element('nmcnativeOptInlinePanel');
+    if (optBall) {
+        optBall.checked = settings.floatingBall !== false;
+    }
+    if (optQr) {
+        optQr.checked = settings.qrBarEntry !== false;
+    }
+    if (optWand) {
+        optWand.checked = settings.wandMenuEntry !== false;
+    }
+    if (optInline) {
+        optInline.checked = settings.inlinePanel !== false;
+    }
+    ensureFloatingWindow();
+    syncPanelMounting();
+    syncFloatingBall();
+    syncQrBarEntry();
+    syncWandMenuEntry();
+    if (!state.windowResizeBound) {
+        state.windowResizeBound = true;
+        window.addEventListener('resize', () => {
+            const win = element('nmcnativeFloatingWindow');
+            if (win && !win.hidden) {
+                applyFloatingWindowPosition(win);
+            }
+            const ball = element('nmcnativeFloatingBall');
+            if (ball && !ball.hidden) {
+                applyFloatingBallPosition(ball);
+            }
+        });
+    }
+}
+
+function cleanupExternalEntries() {
+    if (state.qrObserver) {
+        state.qrObserver.disconnect();
+        state.qrObserver = null;
+    }
+    element('nmcnativeQrEntryBtn')?.remove();
+    element('nmcnativeQrFallbackBar')?.remove();
+    element('nmcnativeWandMenuItem')?.remove();
+    element('nmcnativeFloatingBall')?.remove();
+    element('nmcnativeFloatingWindow')?.remove();
+    element('nmcnativeFloatingLyricsPanel')?.remove();
 }
 
 function updateActiveLabel() {
@@ -6042,7 +7915,10 @@ function initializeCollapsibleDrawer() {
     };
 
     applyExpandedState(initiallyOpen);
-    header.addEventListener('click', () => {
+    header.addEventListener('click', event => {
+        if (event.target.closest?.('#nmcnativeThemeToggle')) {
+            return;
+        }
         window.setTimeout(() => {
             const expanded = window.getComputedStyle(content).display !== 'none';
             header.setAttribute('aria-expanded', String(expanded));
@@ -6054,6 +7930,9 @@ function initializeCollapsibleDrawer() {
         }, 500);
     });
     header.addEventListener('keydown', event => {
+        if (event.target.closest?.('#nmcnativeThemeToggle')) {
+            return;
+        }
         if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
             header.click();
@@ -6066,8 +7945,47 @@ function bindEvents() {
     bindCharacterNameEvents();
     bindPromptEditorEvents();
     renderPromptEditor();
+    const openFloatingBtn = element('nmcnativeOpenFloatingBtn');
+    if (openFloatingBtn) {
+        bindInteractiveActivate(openFloatingBtn, () => toggleFloatingWindow());
+    }
+    const dockBackBtn = element('nmcnativeDockBackBtn');
+    if (dockBackBtn) {
+        bindInteractiveActivate(dockBackBtn, () => setFloatingWindowOpen(false));
+    }
+    element('nmcnativeOptFloatingBall')?.addEventListener('change', event => {
+        extension_settings[EXTENSION_KEY].floatingBall = event.target.checked;
+        saveSettingsDebounced();
+        syncFloatingBall();
+    });
+    element('nmcnativeOptQrEntry')?.addEventListener('change', event => {
+        extension_settings[EXTENSION_KEY].qrBarEntry = event.target.checked;
+        saveSettingsDebounced();
+        syncQrBarEntry();
+    });
+    element('nmcnativeOptWandEntry')?.addEventListener('change', event => {
+        extension_settings[EXTENSION_KEY].wandMenuEntry = event.target.checked;
+        saveSettingsDebounced();
+        syncWandMenuEntry();
+    });
+    element('nmcnativeOptInlinePanel')?.addEventListener('change', event => {
+        extension_settings[EXTENSION_KEY].inlinePanel = event.target.checked;
+        saveSettingsDebounced();
+        syncPanelMounting();
+    });
     document.querySelectorAll('[data-nmcnative-tab]').forEach(button => {
         button.addEventListener('click', () => activateTab(button.dataset.nmcnativeTab));
+    });
+    document.querySelectorAll('.nmcnative-playlist-shelf').forEach(shelf => {
+        shelf.addEventListener('wheel', event => {
+            if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && shelf.scrollWidth > shelf.clientWidth) {
+                event.preventDefault();
+                shelf.scrollLeft += event.deltaY;
+            }
+        }, { passive: false });
+    });
+    element('nmcnativeQuickQrLogin')?.addEventListener('click', () => {
+        void withBusy('正在生成二维码...', () => showQrLogin());
     });
     document.querySelectorAll('[data-nmcnative-player-source]').forEach(button => {
         button.addEventListener('click', () => {
@@ -6101,13 +8019,19 @@ function bindEvents() {
     });
 
     element('nmcnativeAccountSelect').addEventListener('change', () => {
+        const select = element('nmcnativeAccountSelect');
         const button = element('nmcnativeDeleteAccount');
-        const chosen = element('nmcnativeAccountSelect').value;
+        if (state.busy) {
+            select.value = state.activeAccountId;
+            setMessage('当前有任务正在执行，请稍后再切换账号。', 'info');
+            return;
+        }
+        const chosen = select.value;
         button.disabled = !chosen || chosen === state.activeAccountId || state.accounts.length <= 1;
         if (chosen && chosen !== state.activeAccountId) {
             void withBusy('正在切换账号...', switchAccount).then(() => {
-                if (element('nmcnativeAccountSelect').value !== state.activeAccountId) {
-                    element('nmcnativeAccountSelect').value = state.activeAccountId;
+                if (select.value !== state.activeAccountId) {
+                    select.value = state.activeAccountId;
                     renderAccounts();
                 }
             });
@@ -6171,6 +8095,7 @@ function bindEvents() {
     element('nmcnativeLogout').addEventListener('click', () => {
         void withBusy('正在退出账号...', async () => {
             const accountId = element('nmcnativeAccountSelect').value;
+            state.accountEpoch += 1;
             await api('/logout', { method: 'POST', body: { accountId } });
             closeQrPanel();
             resetTogetherPanel();
@@ -6354,7 +8279,16 @@ function bindEvents() {
     element('nmcnativeCharacterSongComment').addEventListener('click', () => {
         void withBusy(`${activeCharacterName()} 正在写评论...`, characterCommentOnSong);
     });
+    element('nmcnativeRoomPlaylistDetails')?.addEventListener('toggle', event => {
+        if (event.target.open && state.togetherEnabled && state.inTogetherRoom && !state.roomPlaylist.length && !state.busy) {
+            void withBusy('正在读取一起听房间歌单...', refreshRoomPlaylist);
+        }
+    });
     element('nmcnativeRefreshRoomPlaylist').addEventListener('click', () => {
+        const roomPlaylistDetails = element('nmcnativeRoomPlaylistDetails');
+        if (roomPlaylistDetails) {
+            roomPlaylistDetails.open = true;
+        }
         void withBusy('正在读取一起听房间歌单...', refreshRoomPlaylist);
     });
     element('nmcnativeTogetherPlaylistSearch').addEventListener('input', () => {
@@ -6386,16 +8320,16 @@ function bindEvents() {
             return;
         }
         if (/^[A-Za-z0-9_-]{8,240}$/.test(value)) {
-            setMessage('已填写房间 ID，可点击「按房间号加入」。', 'info');
+            setMessage('已识别到房间号，点「加入这个房间」即可。', 'info');
             return;
         }
         const safeUrl = safeInviteUrl(value);
         if (!safeUrl) {
-            setMessage('仅支持网易云音乐的一起听分享链接。', 'error');
+            setMessage('请粘贴网易云音乐的一起听分享链接或房间号。', 'error');
             return;
         }
         showInvite('', safeUrl, { joined: false });
-        setMessage('分享链接可用，点击「加入分享房间」后生效。', 'info');
+        setMessage('分享链接有效，点「加入这个房间」即可。', 'info');
     });
     element('nmcnativeCopyInvite').addEventListener('click', () => {
         void (async () => {
@@ -6413,9 +8347,12 @@ function bindEvents() {
     });
     element('nmcnativeSendInviteDm').addEventListener('click', () => {
         void withBusy('正在发送文字私信...', async () => {
-            const inviteUrl = element('nmcnativeTogetherLink').value.trim();
-            if (!safeInviteUrl(inviteUrl)) {
-                throw new Error('请先粘贴有效的一起听分享链接');
+            const rawUrl = element('nmcnativeTogetherLink').value.trim()
+                || element('nmcnativeCopyInvite')?.dataset.url
+                || '';
+            const inviteUrl = safeInviteUrl(rawUrl);
+            if (!inviteUrl) {
+                throw new Error('请先开启房间生成链接，或粘贴有效的一起听分享链接');
             }
             const wasJoined = state.inTogetherRoom;
             const result = await api('/together/send-invite-dm', {
@@ -6423,18 +8360,24 @@ function bindEvents() {
                 body: { inviteUrl },
             });
             showInvite('', result.inviteUrl, { joined: wasJoined });
-            setMessage('已发送到你的网易云私信，请打开 App 点击链接加入。', 'success');
+            setMessage('已发送到你的网易云私信，请打开手机网易云 App 点链接加入。', 'success');
         });
     });
     element('nmcnativeJoinRoom').addEventListener('click', () => {
         void withBusy('正在加入房间...', async () => {
-            const inviteUrl = element('nmcnativeTogetherLink').value.trim();
-            if (!safeInviteUrl(inviteUrl)) {
-                throw new Error('请先粘贴有效的一起听分享链接');
+            const rawInput = element('nmcnativeTogetherLink').value.trim();
+            const safeUrl = safeInviteUrl(rawInput);
+            const body = safeUrl
+                ? { inviteUrl: safeUrl }
+                : /^[A-Za-z0-9_-]{8,240}$/.test(rawInput)
+                    ? { roomId: rawInput }
+                    : null;
+            if (!body) {
+                throw new Error('请先粘贴网易云一起听分享链接或房间号');
             }
             const result = await api('/together/join', {
                 method: 'POST',
-                body: { inviteUrl },
+                body,
             });
             showInvite(result.roomId, result.inviteUrl);
             await refreshTogetherState().catch(() => {});
@@ -6466,14 +8409,20 @@ function bindEvents() {
                 ? await api('/together/native/create', { method: 'POST', body: {} })
                 : await api('/together/create', { method: 'POST', body: {} });
             showInvite(result.roomId, result.inviteUrl);
+            if (mode !== 'native' && result.inviteUrl) {
+                const inviteDetails = element('nmcnativeInviteDetails');
+                if (inviteDetails) {
+                    inviteDetails.open = true;
+                }
+            }
             await refreshNativeServiceState();
             if (result.roomId) {
                 await refreshRoomPlaylist().catch(() => {});
             }
             setMessage(
                 mode === 'native'
-                    ? '独立原生服务已创建并激活房间，邀请已由桌面客户端发送。'
-                    : '房间已创建，可复制链接、按房间号邀请或发送到私信。',
+                    ? '已开启房间，邀请已发到你的网易云客户端/手机 App。'
+                    : '房间已开启！已在下方展开邀请链接，可一键复制或发到你私信。',
                 'success',
             );
         });
@@ -6531,6 +8480,9 @@ async function initializePanel() {
     element('nmcnativeConversationTools').checked = extension_settings[EXTENSION_KEY].conversationTools;
     element('nmcnativeTogetherIncludeLyrics').checked = extension_settings[EXTENSION_KEY].includeTogetherLyrics;
     updateLyricOptionControls();
+    syncExternalEntries();
+    applyUiTheme(extension_settings[EXTENSION_KEY].uiTheme, { persist: false });
+    applyCharacterNameCopy();
     renderFloatingLyrics();
     activateTab(extension_settings[EXTENSION_KEY].activeTab, { persist: false });
     activatePlayerSource(extension_settings[EXTENSION_KEY].playerSource, { persist: false });
@@ -6560,6 +8512,7 @@ async function initializePanel() {
 export function exit() {
     unbindCharacterNameEvents();
     unregisterConversationTools();
+    cleanupExternalEntries();
 }
 
 jQuery(async () => {

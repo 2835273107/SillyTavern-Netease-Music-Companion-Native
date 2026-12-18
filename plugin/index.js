@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { Readable } from 'node:stream';
+import { Readable, pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { TogetherBridge, isPrivateHost } from './together-bridge.js';
 
@@ -21,6 +21,17 @@ const SECONDARY_AI_TIMEOUT_MS = 120_000;
 const SECONDARY_AI_TASKS = new Set(['playlist', 'autoNext', 'comment', 'private']);
 
 let settings = null;
+
+const RESERVED_ACCOUNT_IDS = new Set(['__proto__', 'constructor', 'prototype']);
+
+// Own-property lookup so ids like "__proto__" or "constructor" can never
+// resolve to Object.prototype members (prototype pollution).
+function hasAccount(accountId) {
+    return typeof accountId === 'string'
+        && ACCOUNT_ID_PATTERN.test(accountId)
+        && !RESERVED_ACCOUNT_IDS.has(accountId)
+        && Object.hasOwn(settings?.accounts || {}, accountId);
+}
 let uidCache = new Map();
 let roomCache = new Map();
 const nativeBridge = new TogetherBridge();
@@ -81,7 +92,7 @@ function normalizeAccount(value, fallbackLabel = '默认账号') {
     };
 }
 
-function normalizeApiBase(value) {
+export function normalizeApiBase(value) {
     const text = cleanText(value, 500) || DEFAULT_API_BASE;
     let parsed;
     try {
@@ -91,6 +102,9 @@ function normalizeApiBase(value) {
     }
     if (!['http:', 'https:'].includes(parsed.protocol)) {
         throw new PublicError('api_base 仅支持 http 或 https');
+    }
+    if (parsed.protocol === 'http:' && !isPrivateHost(parsed.hostname)) {
+        throw new PublicError('公网 api_base 必须使用 HTTPS；HTTP 仅允许本机或私有网段');
     }
     parsed.username = '';
     parsed.password = '';
@@ -694,21 +708,32 @@ function buildFixedUrl(endpoint, params = {}) {
     return url;
 }
 
-async function requestNetease(endpoint, { method = 'GET', params = {}, cookie = '' } = {}) {
+export async function requestNetease(endpoint, { method = 'GET', params = {}, cookie = '' } = {}) {
     try {
-        const upperMethod = String(method).toUpperCase();
         const payload = { ...params };
-        if (cookie) {
-            payload.cookie = cookie;
+        const paramCookie = payload.cookie;
+        delete payload.cookie;
+        const effectiveCookie = cleanText(cookie || paramCookie, 8192);
+        // Never place login cookies in GET query strings (they leak into URLs/logs,
+        // and NeteaseCloudMusicApi's apicache keys GET responses by URL alone).
+        const upperMethod = effectiveCookie ? 'POST' : String(method).toUpperCase();
+        if (effectiveCookie) {
+            payload.cookie = effectiveCookie;
         }
 
         const url = buildFixedUrl(endpoint, upperMethod === 'GET' ? payload : {});
+        const headers = {
+            Accept: 'application/json',
+        };
+        if (upperMethod !== 'GET') {
+            headers['Content-Type'] = 'application/json';
+        }
+        if (effectiveCookie) {
+            headers.Cookie = effectiveCookie;
+        }
         const requestOptions = {
             method: upperMethod,
-            headers: upperMethod === 'GET' ? { Accept: 'application/json' } : {
-                Accept: 'application/json',
-                'Content-Type': 'application/json',
-            },
+            headers,
             body: upperMethod === 'GET' ? undefined : JSON.stringify(payload),
             cache: 'no-store',
             signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -1000,6 +1025,26 @@ async function getTogetherSnapshot(accountId, cookie) {
     };
 }
 
+function normalizeCoverUrl(value) {
+    const raw = cleanText(value, 1000);
+    if (!raw) {
+        return '';
+    }
+    try {
+        const parsed = new URL(raw.replace(/^http:\/\//i, 'https://'));
+        if (parsed.protocol !== 'https:') {
+            return '';
+        }
+        const host = parsed.hostname.toLowerCase();
+        if (host !== 'music.126.net' && !host.endsWith('.music.126.net') && !host.endsWith('.126.net')) {
+            return '';
+        }
+        return parsed.toString();
+    } catch {
+        return '';
+    }
+}
+
 async function roomPlaylistResponse(accountId, cookie) {
     const snapshot = await getTogetherSnapshot(accountId, cookie);
     const ids = snapshot.displayList.slice(0, 100);
@@ -1020,6 +1065,7 @@ async function roomPlaylistResponse(accountId, cookie) {
                 artist: artists.map(item => item.name).filter(Boolean).join(', '),
                 album: cleanText(song.al?.name || song.album?.name, 200),
                 duration: Number(song.dt || song.duration) || 0,
+                coverUrl: normalizeCoverUrl(song.al?.picUrl || song.album?.picUrl),
             };
         });
     }
@@ -1071,6 +1117,7 @@ async function nativeRoomPlaylistResponse(cookie) {
                     .join(', '),
                 album: cleanText(song.al?.name || song.album?.name, 200),
                 duration: Number(song.dt || song.duration) || 0,
+                coverUrl: normalizeCoverUrl(song.al?.picUrl || song.album?.picUrl),
             };
         });
     }
@@ -1496,7 +1543,7 @@ export async function init(router) {
 
     router.post('/switch-account', wrapRoute(async (request, response) => {
         const accountId = cleanText(request.body?.accountId, 32);
-        if (!settings.accounts[accountId]) {
+        if (!hasAccount(accountId)) {
             throw new PublicError('账号不存在');
         }
         settings.activeAccountId = accountId;
@@ -1513,13 +1560,13 @@ export async function init(router) {
     router.post('/add-account', wrapRoute(async (request, response) => {
         const accountId = cleanText(request.body?.accountId, 32);
         const label = cleanText(request.body?.label, 80);
-        if (!ACCOUNT_ID_PATTERN.test(accountId)) {
+        if (!ACCOUNT_ID_PATTERN.test(accountId) || RESERVED_ACCOUNT_IDS.has(accountId)) {
             throw new PublicError('accountId 必须为 1-32 位字母、数字或下划线');
         }
         if (!label) {
             throw new PublicError('label 不能为空');
         }
-        if (settings.accounts[accountId]) {
+        if (hasAccount(accountId)) {
             throw new PublicError('账号 id 已存在');
         }
         settings.accounts[accountId] = emptyAccount(label);
@@ -1529,7 +1576,7 @@ export async function init(router) {
 
     router.post('/remove-account', wrapRoute(async (request, response) => {
         const accountId = cleanText(request.body?.accountId, 32);
-        if (!settings.accounts[accountId]) {
+        if (!hasAccount(accountId)) {
             throw new PublicError('账号不存在');
         }
         if (accountId === settings.activeAccountId) {
@@ -1551,7 +1598,7 @@ export async function init(router) {
     router.post('/rename-account', wrapRoute(async (request, response) => {
         const accountId = cleanText(request.body?.accountId, 32);
         const label = cleanText(request.body?.label, 80);
-        if (!settings.accounts[accountId]) {
+        if (!hasAccount(accountId)) {
             throw new PublicError('账号不存在');
         }
         if (!label) {
@@ -1564,7 +1611,7 @@ export async function init(router) {
 
     router.get('/login/qr', wrapRoute(async (request, response) => {
         const targetAccountId = cleanText(request.query.targetAccountId, 32) || settings.activeAccountId;
-        if (!settings.accounts[targetAccountId]) {
+        if (!hasAccount(targetAccountId)) {
             throw new PublicError('目标账号不存在');
         }
         try {
@@ -1597,7 +1644,7 @@ export async function init(router) {
         if (!key) {
             throw new PublicError('缺少二维码 key');
         }
-        if (!settings.accounts[targetAccountId]) {
+        if (!hasAccount(targetAccountId)) {
             throw new PublicError('目标账号不存在');
         }
 
@@ -1641,7 +1688,7 @@ export async function init(router) {
 
     router.post('/logout', wrapRoute(async (request, response) => {
         const accountId = cleanText(request.body?.accountId, 32) || settings.activeAccountId;
-        const account = settings.accounts[accountId];
+        const account = hasAccount(accountId) ? settings.accounts[accountId] : null;
         if (!account) {
             throw new PublicError('账号不存在');
         }
@@ -1774,6 +1821,7 @@ export async function init(router) {
             trackCount: Number(playlist.trackCount) || 0,
             creator: cleanText(playlist.creator?.nickname, 80),
             isLiked: Number(playlist.specialType) === 5,
+            coverUrl: normalizeCoverUrl(playlist.coverImgUrl),
         })));
     }));
 
@@ -1934,6 +1982,7 @@ export async function init(router) {
                     .join(', '),
                 album: cleanText(song.al?.name || song.album?.name, 200),
                 duration: Number(song.dt || song.duration) || 0,
+                coverUrl: normalizeCoverUrl(song.al?.picUrl || song.album?.picUrl),
             })).filter(song => song.id && song.name),
         });
     }));
@@ -2019,7 +2068,10 @@ export async function init(router) {
             response.end();
             return;
         }
-        Readable.fromWeb(upstream.body).pipe(response);
+        // pipeline() forwards errors (a mid-song CDN reset would otherwise be an
+        // uncaught exception) and destroys the upstream body when the browser
+        // aborts the request, e.g. on seek or track change.
+        pipeline(Readable.fromWeb(upstream.body), response, () => {});
     }));
 
     router.get('/song-info/:songId', wrapRoute(async (request, response) => {
@@ -2045,6 +2097,7 @@ export async function init(router) {
                 .join(', '),
             album: cleanText(raw.al?.name || raw.album?.name, 200),
             duration: Number(raw.dt || raw.duration) || 0,
+            coverUrl: normalizeCoverUrl(raw.al?.picUrl || raw.album?.picUrl),
         });
     }));
 

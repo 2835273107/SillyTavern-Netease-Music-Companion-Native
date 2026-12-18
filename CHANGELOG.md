@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.15.0
+
+- Unified the extension drawer inside SillyTavern's Extensions panel with native
+  SillyTavern styling, and added an optional draggable Apple Music frosted-glass
+  floating window with one-click Light / Dark mode switching.
+- Added optional multi-entry shortcuts: a draggable mini floating player capsule,
+  a Quick Reply bar button above the chat input box, and an Extensions Magic Wand
+  menu entry, each individually toggleable.
+- Rebuilt the player, playlist cover shelf, flat borderless track list and bottom
+  5-tab bar (`播放 / 挑歌 / 一起听 / 账号 / 提示词`), keeping playback seamless when
+  docking or undocking the floating window.
+- Rewrote all 10 built-in prompt templates and preloaded 4 switchable style
+  presets (`默认 · 均衡百搭`, `日常恋爱感 · 亲昵陪伴`, `冷淡简短风 · 克制少言`,
+  `深夜电台感 · 细腻走心`).
+- Security and concurrency hardening: locked account switching during generation,
+  bound DM replies to the loaded contact token, neutralized SillyTavern macro
+  syntax in external NetEase content, enforced HTTPS + header-based cookies for
+  public Netease API hosts, and removed `--remote-allow-origins=*` from CDP.
+
 ## 1.14.0
 
 - Added a Prompts tab. Every background generation prompt (playlist planning,
