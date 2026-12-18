@@ -336,21 +336,55 @@ function isLocalApiBase(apiBase = getApiBase()) {
     }
 }
 
-async function apiHealthCheck(apiBase = getApiBase(), timeoutMs = 1200) {
-    for (const route of ['/inner/version', '/']) {
-        try {
-            const response = await fetch(`${apiBase}${route}`, {
-                cache: 'no-store',
-                signal: AbortSignal.timeout(timeoutMs),
-            });
-            if (response.status < 500) {
+export async function apiHealthCheck(apiBase = getApiBase(), timeoutMs = 1200) {
+    try {
+        const versionResponse = await fetch(`${apiBase}/inner/version`, {
+            cache: 'no-store',
+            headers: {
+                Accept: 'application/json',
+                'x-apicache-bypass': 'true',
+            },
+            signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (versionResponse.ok) {
+            const payload = await versionResponse.json().catch(() => null);
+            const code = Number(payload?.code);
+            const version = payload?.data?.version ?? payload?.version;
+            if (code === 200 && typeof version === 'string' && version.trim().length > 0) {
                 return true;
             }
-        } catch {
-            // Try the next lightweight route.
         }
+    } catch {
+        // Fall through to legacy NeteaseCloudMusicApi homepage check.
+    }
+    try {
+        const rootResponse = await fetch(`${apiBase}/`, {
+            cache: 'no-store',
+            signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (rootResponse.ok) {
+            const html = await rootResponse.text();
+            if (/网易云音乐\s*API|NeteaseCloudMusicApi/i.test(html)) {
+                return true;
+            }
+        }
+    } catch {
+        // Service is unreachable.
     }
     return false;
+}
+
+async function isHttpPortOccupiedByOtherService(apiBase = getApiBase(), timeoutMs = 900) {
+    try {
+        const response = await fetch(`${apiBase}/inner/version`, {
+            cache: 'no-store',
+            signal: AbortSignal.timeout(timeoutMs),
+        });
+        void response.body?.cancel?.();
+        return !(await apiHealthCheck(apiBase, timeoutMs));
+    } catch {
+        return false;
+    }
 }
 
 function resolveNeteaseApiEntry() {
@@ -425,6 +459,10 @@ async function ensureNeteaseApiService() {
     if (await apiHealthCheck(apiBase)) {
         apiLastError = '';
         return { ...describeNeteaseApiService(), ready: true, external: !apiStartedByPlugin };
+    }
+    if (await isHttpPortOccupiedByOtherService(apiBase)) {
+        apiLastError = `API 端口 (${apiBase}) 已被其他非 NeteaseCloudMusicApi 程序占用，请释放该端口或修改 config.json 中的 api_base`;
+        throw new PublicError(apiLastError, 503);
     }
     if (apiStartPromise) {
         return apiStartPromise;
@@ -509,10 +547,17 @@ async function stopNeteaseApiService() {
     }
 }
 
+function getConfigFile() {
+    const override = cleanText(process.env.NETEASE_NATIVE_CONFIG_FILE, 2000);
+    return override ? path.resolve(override) : CONFIG_FILE;
+}
+
 function writeConfig() {
+    const configFile = getConfigFile();
+    const configDir = path.dirname(configFile);
     const serialized = `${JSON.stringify(settings, null, 2)}\n`;
-    const temporaryFile = `${CONFIG_FILE}.tmp`;
-    fs.mkdirSync(PLUGIN_DIR, { recursive: true, mode: 0o700 });
+    const temporaryFile = `${configFile}.tmp`;
+    fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(temporaryFile, serialized, { mode: 0o600 });
     try {
         fs.chmodSync(temporaryFile, 0o600);
@@ -520,21 +565,22 @@ function writeConfig() {
         // Some Windows and shared filesystems do not implement POSIX modes.
     }
     try {
-        fs.renameSync(temporaryFile, CONFIG_FILE);
+        fs.renameSync(temporaryFile, configFile);
     } catch {
-        fs.rmSync(CONFIG_FILE, { force: true });
-        fs.renameSync(temporaryFile, CONFIG_FILE);
+        fs.rmSync(configFile, { force: true });
+        fs.renameSync(temporaryFile, configFile);
     }
 }
 
 function loadAndNormalizeConfig() {
-    fs.mkdirSync(PLUGIN_DIR, { recursive: true, mode: 0o700 });
+    const configFile = getConfigFile();
+    fs.mkdirSync(path.dirname(configFile), { recursive: true, mode: 0o700 });
 
     let raw = {};
     let shouldWrite = false;
-    if (fs.existsSync(CONFIG_FILE)) {
+    if (fs.existsSync(configFile)) {
         try {
-            raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+            raw = JSON.parse(fs.readFileSync(configFile, 'utf8'));
         } catch {
             throw new Error('config.json 无法解析，请先修复或移走该文件');
         }
@@ -650,10 +696,54 @@ function loadAndNormalizeConfig() {
 
 function getActiveAccount() {
     const accountId = settings?.activeAccountId;
-    if (!accountId || !settings?.accounts?.[accountId]) {
+    if (!accountId || !hasAccount(accountId)) {
         throw new PublicError('没有可用的活动账号', 409);
     }
     return { accountId, account: settings.accounts[accountId] };
+}
+
+function extractRequestedAccountId(request) {
+    if (!request) {
+        return '';
+    }
+    const headerValue = request.headers?.['x-nmcnative-account']
+        || request.headers?.['x-netease-account-id']
+        || '';
+    const raw = request.body?.accountId ?? request.query?.accountId ?? headerValue;
+    return cleanText(Array.isArray(raw) ? raw[0] : raw, 32);
+}
+
+function getRequestAccount(request) {
+    const requestedId = extractRequestedAccountId(request);
+    if (requestedId) {
+        if (!hasAccount(requestedId)) {
+            throw new PublicError('当前页面选择的账号不存在或已被删除，请刷新账号状态', 409);
+        }
+        return {
+            accountId: requestedId,
+            account: settings.accounts[requestedId],
+            explicit: true,
+        };
+    }
+    return {
+        ...getActiveAccount(),
+        explicit: false,
+    };
+}
+
+function assertExpectedAccountUid(request, account) {
+    if (!request) {
+        return;
+    }
+    const headerUid = request.headers?.['x-nmcnative-account-uid'] || '';
+    const expectedUid = cleanText(
+        request.body?.expectedAccountUid ?? headerUid,
+        80,
+    );
+    const actualUid = cleanText(account?.userId, 80);
+    if (expectedUid && actualUid && expectedUid !== actualUid) {
+        throw new PublicError('当前账号槽位登录的网易云身份已变更，已拦截本次操作以防串号', 409);
+    }
 }
 
 function accountCookie(account) {
@@ -684,12 +774,25 @@ function activeCookieOrThrow() {
     return cookie;
 }
 
-function publicAccounts() {
+function requestCookieOrThrow(request, { verifyAccountUid = false } = {}) {
+    const resolved = getRequestAccount(request);
+    if (verifyAccountUid) {
+        assertExpectedAccountUid(request, resolved.account);
+    }
+    const cookie = accountCookie(resolved.account);
+    if (!cookie) {
+        throw new PublicError('未登录或 Cookie 失效', 401);
+    }
+    return { ...resolved, cookie };
+}
+
+function publicAccounts(activeAccountId = settings.activeAccountId) {
     return Object.entries(settings.accounts).map(([id, account]) => ({
         id,
         label: account.label,
         nickname: account.nickname,
-        active: id === settings.activeAccountId,
+        userId: account.userId || '',
+        active: id === activeAccountId,
     }));
 }
 
@@ -977,19 +1080,22 @@ function levelToBitrate(level) {
     return 128000;
 }
 
-function parseResolvedPlaybackEntry(body, fallbackLevel = 'standard', expectedSongId = '') {
+export function parseResolvedPlaybackEntry(body, fallbackLevel = 'standard', expectedSongId = '') {
     const data = Array.isArray(body?.data)
         ? body.data
         : Array.isArray(upstreamData(body)?.data)
             ? upstreamData(body).data
             : [];
     const targetId = cleanText(expectedSongId, 80);
+    const hasExactId = item => Boolean(
+        item
+        && item.id !== undefined
+        && item.id !== null
+        && String(item.id) === targetId,
+    );
     const entry = targetId
-        ? data.find(item => item && (
-            item.id === undefined
-            || item.id === null
-            || String(item.id) === targetId
-        ))
+        ? (data.find(item => hasExactId(item) && cleanText(item.url, 2000))
+            || data.find(hasExactId))
         : data[0];
     const url = cleanText(entry?.url, 2000);
     if (!url) {
@@ -1131,11 +1237,25 @@ function normalIdList(value) {
         .filter(id => /^\d{1,20}$/.test(id)))];
 }
 
+function syncRoomCacheFromStatus(accountId, current) {
+    const liveRoomId = cleanText(current?.roomId, 240);
+    const cached = roomCache.get(accountId);
+    if (liveRoomId) {
+        if (!cached || cached.roomId !== liveRoomId) {
+            roomCache.set(accountId, {
+                roomId: liveRoomId,
+                inviteUrl: legacyRoomInviteUrl(liveRoomId),
+            });
+        }
+        return liveRoomId;
+    }
+    return cleanText(cached?.roomId, 240);
+}
+
 async function getTogetherSnapshot(accountId, cookie) {
     const { body: statusBody } = await requestNetease('/listentogether/status', { cookie });
     const current = parseCurrentSong(statusBody);
-    const cached = roomCache.get(accountId);
-    const roomId = cleanText(cached?.roomId || current.roomId, 240);
+    const roomId = syncRoomCacheFromStatus(accountId, current);
     if (!roomId) {
         throw new PublicError('当前不在一起听房间中', 409);
     }
@@ -1272,8 +1392,18 @@ async function nativeRoomPlaylistResponse(cookie) {
 
 async function replaceTogetherRoomPlaylist(accountId, cookie, nextIds) {
     const snapshot = await getTogetherSnapshot(accountId, cookie);
-    const { account } = getActiveAccount();
-    const userId = cleanText(account.userId, 80);
+    const account = hasAccount(accountId) ? settings.accounts[accountId] : getActiveAccount().account;
+    let userId = cleanText(account.userId || uidCache.get(accountId), 80);
+    if (!userId) {
+        const accountResponse = await requestNetease('/user/account', { cookie });
+        const profile = extractProfile(accountResponse.body);
+        userId = cleanText(profile.userId, 80);
+        if (userId) {
+            account.userId = userId;
+            account.nickname = profile.nickname || account.nickname;
+            uidCache.set(accountId, userId);
+        }
+    }
     if (!userId) {
         throw new PublicError('当前账号缺少网易云数字用户 ID，请重新检查登录状态');
     }
@@ -1457,6 +1587,9 @@ function normalizeSearchSongs(body) {
         id: cleanText(song.id, 80),
         name: cleanText(song.name, 200),
         artist: (song.artists || song.ar || []).map(item => cleanText(item.name, 80)).filter(Boolean).join(', '),
+        album: cleanText(song.album?.name || song.al?.name, 200),
+        duration: Number(song.duration || song.dt) || 0,
+        coverUrl: normalizeCoverUrl(song.album?.picUrl || song.al?.picUrl),
     })).filter(song => song.id && song.name);
 }
 
@@ -1608,12 +1741,35 @@ function parseCurrentSong(body) {
     };
 }
 
-async function ensureNativeService({ forceRestart = false } = {}) {
+function shouldUseNativeRoomMode(request, accountId = '') {
+    const rawMode = request?.body?.mode
+        ?? request?.query?.mode
+        ?? request?.headers?.['x-nmcnative-together-mode']
+        ?? '';
+    const requestedMode = cleanText(Array.isArray(rawMode) ? rawMode[0] : rawMode, 20).toLowerCase();
+    if (requestedMode === 'local') {
+        return false;
+    }
+    const service = nativeBridge.describe();
+    if (requestedMode === 'native') {
+        if (!service.running) {
+            throw new PublicError('独立原生服务尚未启动，请先启动服务并打开网易云桌面客户端', 503);
+        }
+        if (service.accountId && accountId && service.accountId !== accountId) {
+            throw new PublicError('独立原生服务当前绑定在其他账号，请先在当前账号下启动或切换原生服务', 409);
+        }
+        return true;
+    }
+    return Boolean(service.running && (!service.accountId || !accountId || service.accountId === accountId));
+}
+
+async function ensureNativeService({ forceRestart = false, request = null } = {}) {
     if (!settings.enableTogetherListen) {
         throw new PublicError('一起听模块未启用，请在 config.json 中设置 enableTogetherListen: true', 403);
     }
-    const { accountId, account } = getActiveAccount();
-    const cookie = activeCookieOrThrow();
+    const { accountId, cookie } = request
+        ? requestCookieOrThrow(request)
+        : { accountId: getActiveAccount().accountId, cookie: activeCookieOrThrow() };
     const nativeService = settings.togetherNative || {};
     if (!settings.user_netease_id) {
         throw new PublicError('请先在 config.json 配置 user_netease_id');
@@ -1676,8 +1832,10 @@ export async function init(router) {
         });
     }
 
-    router.get('/accounts', wrapRoute(async (_request, response) => {
-        response.json(publicAccounts());
+    router.get('/accounts', wrapRoute(async (request, response) => {
+        const requestedId = extractRequestedAccountId(request);
+        const activeId = hasAccount(requestedId) ? requestedId : settings.activeAccountId;
+        response.json(publicAccounts(activeId));
     }));
 
     router.post('/switch-account', wrapRoute(async (request, response) => {
@@ -1689,7 +1847,10 @@ export async function init(router) {
         uidCache.delete(accountId);
         playbackUrlCache.clear();
         writeConfig();
-        await nativeBridge.stopService();
+        const runningService = nativeBridge.describe();
+        if (runningService.running && (!runningService.accountId || runningService.accountId !== accountId)) {
+            await nativeBridge.stopService();
+        }
         response.json({
             ok: true,
             activeAccountId: accountId,
@@ -1700,6 +1861,7 @@ export async function init(router) {
     router.post('/add-account', wrapRoute(async (request, response) => {
         const accountId = cleanText(request.body?.accountId, 32);
         const label = cleanText(request.body?.label, 80);
+        const activate = request.body?.activate === true;
         if (!ACCOUNT_ID_PATTERN.test(accountId) || RESERVED_ACCOUNT_IDS.has(accountId)) {
             throw new PublicError('accountId 必须为 1-32 位字母、数字或下划线');
         }
@@ -1710,8 +1872,12 @@ export async function init(router) {
             throw new PublicError('账号 id 已存在');
         }
         settings.accounts[accountId] = emptyAccount(label);
+        if (activate) {
+            settings.activeAccountId = accountId;
+            await nativeBridge.stopService();
+        }
         writeConfig();
-        response.json({ ok: true, accountId });
+        response.json({ ok: true, accountId, activeAccountId: settings.activeAccountId });
     }));
 
     router.post('/remove-account', wrapRoute(async (request, response) => {
@@ -1719,20 +1885,23 @@ export async function init(router) {
         if (!hasAccount(accountId)) {
             throw new PublicError('账号不存在');
         }
-        if (accountId === settings.activeAccountId) {
-            throw new PublicError('不能删除当前活动账号');
-        }
         if (Object.keys(settings.accounts).length <= 1) {
             throw new PublicError('不能删除唯一账号');
         }
+        const wasActive = accountId === settings.activeAccountId;
         delete settings.accounts[accountId];
         uidCache.delete(accountId);
         roomCache.delete(accountId);
+        playbackUrlCache.clear();
+        if (wasActive) {
+            settings.activeAccountId = Object.keys(settings.accounts)[0] || '';
+        }
         writeConfig();
-        if (accountId === settings.activeAccountId) {
+        const runningService = nativeBridge.describe();
+        if (wasActive || runningService.accountId === accountId) {
             await nativeBridge.stopService();
         }
-        response.json({ ok: true });
+        response.json({ ok: true, activeAccountId: settings.activeAccountId });
     }));
 
     router.post('/rename-account', wrapRoute(async (request, response) => {
@@ -1750,7 +1919,9 @@ export async function init(router) {
     }));
 
     router.get('/login/qr', wrapRoute(async (request, response) => {
-        const targetAccountId = cleanText(request.query.targetAccountId, 32) || settings.activeAccountId;
+        const targetAccountId = cleanText(request.query.targetAccountId, 32)
+            || extractRequestedAccountId(request)
+            || settings.activeAccountId;
         if (!hasAccount(targetAccountId)) {
             throw new PublicError('目标账号不存在');
         }
@@ -1780,7 +1951,9 @@ export async function init(router) {
 
     router.get('/login/qr/check', wrapRoute(async (request, response) => {
         const key = cleanText(request.query.key, 200);
-        const targetAccountId = cleanText(request.query.targetAccountId, 32) || settings.activeAccountId;
+        const targetAccountId = cleanText(request.query.targetAccountId, 32)
+            || extractRequestedAccountId(request)
+            || settings.activeAccountId;
         if (!key) {
             throw new PublicError('缺少二维码 key');
         }
@@ -1812,23 +1985,45 @@ export async function init(router) {
         const accountResponse = await requestNetease('/user/account', { cookie: loginCookie });
         const profile = extractProfile(accountResponse.body);
         const account = settings.accounts[targetAccountId];
+        const previousUserId = cleanText(account.userId, 80);
+        const previousMusicU = cleanText(account.music_u, 4096);
+        const identityChanged = Boolean(
+            (previousUserId && profile.userId && previousUserId !== String(profile.userId))
+            || (previousMusicU && previousMusicU !== loginCookies.musicU && !previousUserId),
+        );
         account.music_u = loginCookies.musicU;
         account.csrf = loginCookies.csrf;
         account.nickname = profile.nickname;
         account.userId = profile.userId;
+        if (identityChanged) {
+            account.currentPlaylist = { id: '', name: '' };
+        }
         uidCache.delete(targetAccountId);
+        roomCache.delete(targetAccountId);
         playbackUrlCache.clear();
+        if (request.query.activate !== 'false') {
+            settings.activeAccountId = targetAccountId;
+        }
+        const runningService = nativeBridge.describe();
+        if (runningService.running && (!runningService.accountId || runningService.accountId === targetAccountId)) {
+            await nativeBridge.stopService();
+        }
         writeConfig();
         response.json({
             code: 803,
             message: '登录成功',
             accountId: targetAccountId,
+            activeAccountId: settings.activeAccountId,
+            userId: profile.userId,
             nickname: profile.nickname,
+            identityChanged,
         });
     }));
 
     router.post('/logout', wrapRoute(async (request, response) => {
-        const accountId = cleanText(request.body?.accountId, 32) || settings.activeAccountId;
+        const accountId = cleanText(request.body?.accountId, 32)
+            || extractRequestedAccountId(request)
+            || settings.activeAccountId;
         const account = hasAccount(accountId) ? settings.accounts[accountId] : null;
         if (!account) {
             throw new PublicError('账号不存在');
@@ -1840,6 +2035,10 @@ export async function init(router) {
         uidCache.delete(accountId);
         roomCache.delete(accountId);
         playbackUrlCache.clear();
+        const runningService = nativeBridge.describe();
+        if (runningService.running && (!runningService.accountId || runningService.accountId === accountId)) {
+            await nativeBridge.stopService();
+        }
         writeConfig();
         response.json({ ok: true });
     }));
@@ -1895,8 +2094,8 @@ export async function init(router) {
         response.json({ text, model: settings.secondaryAi.model });
     }));
 
-    router.get('/status', wrapRoute(async (_request, response) => {
-        const { accountId, account } = getActiveAccount();
+    router.get('/status', wrapRoute(async (request, response) => {
+        const { accountId, account } = getRequestAccount(request);
         const cookie = accountCookie(account);
         let loggedIn = false;
         let message = '未登录';
@@ -1921,22 +2120,20 @@ export async function init(router) {
             loggedIn,
             message,
             nickname,
+            userId: account.userId || '',
             charName: account.label,
             togetherEnabled: settings.enableTogetherListen === true,
             accountMode: 'alt',
             activeAccountId: accountId,
-            accounts: publicAccounts(),
+            globalActiveAccountId: settings.activeAccountId,
+            accounts: publicAccounts(accountId),
             neteaseApi: describeNeteaseApiService(),
             secondaryAi: publicSecondaryAiConfig(),
         });
     }));
 
-    router.get('/user-playlists', wrapRoute(async (_request, response) => {
-        const { accountId, account } = getActiveAccount();
-        const cookie = accountCookie(account);
-        if (!cookie) {
-            throw new PublicError('未登录或 Cookie 失效', 401);
-        }
+    router.get('/user-playlists', wrapRoute(async (request, response) => {
+        const { accountId, account, cookie } = requestCookieOrThrow(request);
 
         let uid = uidCache.get(accountId);
         if (!uid) {
@@ -1976,7 +2173,7 @@ export async function init(router) {
         if (!Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 10) {
             throw new PublicError('limit 必须为 1-10 的整数');
         }
-        const cookie = activeCookieOrThrow();
+        const { cookie } = requestCookieOrThrow(request);
 
         // This route intentionally searches only the fixed /search endpoint.
         // It must never use playlist/detail, user/playlist, or playlist tracks as song candidates.
@@ -2000,12 +2197,15 @@ export async function init(router) {
                 ),
             };
         }));
-        response.json(lyrics.map(result => result.status === 'fulfilled' ? result.value : null).filter(Boolean));
+        response.json(candidates.map((song, index) => (
+            lyrics[index]?.status === 'fulfilled'
+                ? lyrics[index].value
+                : { ...song, lyric_snippet: '' }
+        )));
     }));
 
     router.post('/create-playlist', wrapRoute(async (request, response) => {
-        const { account } = getActiveAccount();
-        const cookie = activeCookieOrThrow();
+        const { accountId, account, cookie } = requestCookieOrThrow(request, { verifyAccountUid: true });
         const name = cleanText(request.body?.name, 80);
         if (!name) {
             throw new PublicError('name 不能为空');
@@ -2017,12 +2217,11 @@ export async function init(router) {
         );
         account.currentPlaylist = { id: created.playlist_id, name };
         writeConfig();
-        response.json(created);
+        response.json({ ...created, accountId });
     }));
 
     router.post('/create-playlist-with-tracks', wrapRoute(async (request, response) => {
-        const { account } = getActiveAccount();
-        const cookie = activeCookieOrThrow();
+        const { accountId, account, cookie } = requestCookieOrThrow(request, { verifyAccountUid: true });
         const name = cleanText(request.body?.name, 80);
         if (!name) {
             throw new PublicError('name 不能为空');
@@ -2049,18 +2248,26 @@ export async function init(router) {
         response.json({
             ...created,
             ...result,
+            accountId,
             track_ids: trackIds.ids,
             ...(trackIds.truncated ? { message: 'track_ids 超过 20 个，已截断' } : {}),
         });
     }));
 
     router.post('/add-tracks', wrapRoute(async (request, response) => {
-        const { account } = getActiveAccount();
-        const cookie = activeCookieOrThrow();
+        const { accountId, account, cookie } = requestCookieOrThrow(request, { verifyAccountUid: true });
         const requestedPlaylistId = cleanText(request.body?.playlist_id, 80);
-        const playlistId = requestedPlaylistId || account.currentPlaylist?.id;
+        const expectedPlaylistId = cleanText(request.body?.expected_playlist_id, 80);
+        const currentPlaylistId = cleanText(account.currentPlaylist?.id, 80);
+        if (expectedPlaylistId && currentPlaylistId && expectedPlaylistId !== currentPlaylistId && !requestedPlaylistId) {
+            throw new PublicError('目标歌单已在其他页面切换，已取消添加歌曲以防写错歌单', 409);
+        }
+        const playlistId = requestedPlaylistId || currentPlaylistId;
         if (!playlistId) {
             throw new PublicError('当前没有歌单');
+        }
+        if (expectedPlaylistId && playlistId !== expectedPlaylistId) {
+            throw new PublicError('目标歌单校验不一致，已取消添加歌曲', 409);
         }
         const trackIds = normalizeTrackIds(request.body?.track_ids);
         if (trackIds.ids.length === 0) {
@@ -2070,11 +2277,11 @@ export async function init(router) {
         if (trackIds.truncated) {
             result.message = 'track_ids 超过 20 个，已截断';
         }
-        response.json(result);
+        response.json({ ...result, accountId, playlist_id: playlistId });
     }));
 
     router.post('/add-tracks-to-playlist', wrapRoute(async (request, response) => {
-        const cookie = activeCookieOrThrow();
+        const { accountId, cookie } = requestCookieOrThrow(request, { verifyAccountUid: true });
         const playlistId = cleanText(request.body?.playlist_id, 80);
         if (!playlistId) {
             throw new PublicError('playlist_id 不能为空');
@@ -2087,11 +2294,11 @@ export async function init(router) {
         if (trackIds.truncated) {
             result.message = 'track_ids 超过 20 个，已截断';
         }
-        response.json(result);
+        response.json({ ...result, accountId, playlist_id: playlistId });
     }));
 
-    router.get('/current-playlist', wrapRoute(async (_request, response) => {
-        const { account } = getActiveAccount();
+    router.get('/current-playlist', wrapRoute(async (request, response) => {
+        const { account } = getRequestAccount(request);
         response.json(account.currentPlaylist);
     }));
 
@@ -2103,7 +2310,7 @@ export async function init(router) {
         if (!/^\d{1,20}$/.test(playlistId)) {
             throw new PublicError('playlistId 必须是数字歌单 ID');
         }
-        const cookie = activeCookieOrThrow();
+        const { cookie } = requestCookieOrThrow(request);
         const { body } = await requestNetease('/playlist/track/all', {
             params: { id: playlistId, limit, offset },
             cookie,
@@ -2130,7 +2337,8 @@ export async function init(router) {
     }));
 
     router.post('/set-current-playlist', wrapRoute(async (request, response) => {
-        const { account } = getActiveAccount();
+        const { accountId, account } = getRequestAccount(request);
+        assertExpectedAccountUid(request, account);
         const playlistId = cleanText(request.body?.playlist_id, 80);
         const name = cleanText(request.body?.name, 200);
         if (!playlistId) {
@@ -2138,7 +2346,7 @@ export async function init(router) {
         }
         account.currentPlaylist = { id: playlistId, name };
         writeConfig();
-        response.json({ ok: true });
+        response.json({ ok: true, accountId, currentPlaylist: account.currentPlaylist });
     }));
 
     router.get('/lyric', wrapRoute(async (request, response) => {
@@ -2146,7 +2354,7 @@ export async function init(router) {
         if (!songId) {
             throw new PublicError('song_id 不能为空');
         }
-        const cookie = activeCookieOrThrow();
+        const { cookie } = requestCookieOrThrow(request);
         const { body } = await requestNetease('/lyric', {
             params: { id: songId },
             cookie,
@@ -2162,8 +2370,7 @@ export async function init(router) {
         if (!/^\d{1,20}$/.test(songId)) {
             throw new PublicError('songId 必须是数字歌曲 ID');
         }
-        const { accountId } = getActiveAccount();
-        const cookie = activeCookieOrThrow();
+        const { accountId, cookie } = requestCookieOrThrow(request);
         const level = cleanText(request.query.level, 40) || 'standard';
         const cacheKey = `${accountId}:${songId}:${level}`;
         const upstreamHeaders = {
@@ -2231,7 +2438,7 @@ export async function init(router) {
         if (!/^\d{1,20}$/.test(songId)) {
             throw new PublicError('songId 必须是数字歌曲 ID');
         }
-        const cookie = activeCookieOrThrow();
+        const { cookie } = requestCookieOrThrow(request);
         const { body } = await requestNetease('/song/detail', {
             params: { ids: songId },
             cookie,
@@ -2260,7 +2467,7 @@ export async function init(router) {
         if (!/^\d{1,20}$/.test(songId)) {
             throw new PublicError('songId 必须是数字歌曲 ID');
         }
-        const cookie = activeCookieOrThrow();
+        const { cookie } = requestCookieOrThrow(request);
         const { body } = await requestNetease('/comment/music', {
             params: { id: songId, limit, offset },
             cookie,
@@ -2297,14 +2504,18 @@ export async function init(router) {
 
     router.post('/song-comments/:songId', wrapRoute(async (request, response) => {
         const songId = cleanText(request.params.songId, 80);
+        const expectedSongId = cleanText(request.body?.expectedSongId, 80);
         const content = cleanText(request.body?.content, 140);
         if (!/^\d{1,20}$/.test(songId)) {
             throw new PublicError('songId 必须是数字歌曲 ID');
         }
+        if (expectedSongId && expectedSongId !== songId) {
+            throw new PublicError('待评论歌曲与当前提交歌曲 ID 不一致，已拦截发布', 409);
+        }
         if (!content) {
             throw new PublicError('评论内容不能为空');
         }
-        const cookie = activeCookieOrThrow();
+        const { accountId, cookie } = requestCookieOrThrow(request, { verifyAccountUid: true });
         const { body } = await requestNetease('/comment', {
             method: 'POST',
             params: {
@@ -2325,25 +2536,34 @@ export async function init(router) {
         }
         response.json({
             ok: true,
+            accountId,
             songId,
             content,
             comment: data.comment || null,
         });
     }));
 
-    router.get('/together/status', wrapRoute(async (_request, response) => {
+    router.get('/together/status', wrapRoute(async (request, response) => {
         if (rejectTogetherDisabled(response)) {
             return;
         }
-        const { accountId, account } = getActiveAccount();
-        const cookie = activeCookieOrThrow();
+        const { accountId, account, cookie } = requestCookieOrThrow(request);
         const { body } = await requestNetease('/listentogether/status', { cookie });
         const current = parseCurrentSong(body);
+        if (current.inRoom && current.roomId) {
+            syncRoomCacheFromStatus(accountId, current);
+        }
         const cached = roomCache.get(accountId);
+        const effectiveRoomId = current.inRoom
+            ? cleanText(current.roomId || cached?.roomId, 240)
+            : '';
+        const effectiveInviteUrl = effectiveRoomId && cached?.roomId === effectiveRoomId
+            ? cached?.inviteUrl
+            : (effectiveRoomId ? legacyRoomInviteUrl(effectiveRoomId) : '');
         response.json({
             inRoom: current.inRoom,
-            roomId: cached?.roomId || current.roomId || undefined,
-            inviteUrl: cached?.inviteUrl || undefined,
+            roomId: effectiveRoomId || undefined,
+            inviteUrl: effectiveInviteUrl || undefined,
             songName: current.songName || undefined,
             artist: current.artist || undefined,
             progress: current.progress || undefined,
@@ -2351,13 +2571,18 @@ export async function init(router) {
         });
     }));
 
-    router.post('/together/native/start', wrapRoute(async (_request, response) => {
-        const service = await ensureNativeService();
+    router.post('/together/native/start', wrapRoute(async (request, response) => {
+        const service = await ensureNativeService({ request });
         response.json({ ok: true, ...service });
     }));
 
-    router.get('/together/native/status', wrapRoute(async (_request, response) => {
-        const { account } = getActiveAccount();
+    router.post('/together/native/stop', wrapRoute(async (_request, response) => {
+        await nativeBridge.stopService();
+        response.json({ ok: true, running: false });
+    }));
+
+    router.get('/together/native/status', wrapRoute(async (request, response) => {
+        const { account } = getRequestAccount(request);
         const service = nativeBridge.describe();
         if (!service.running) {
             response.json({ ...service, message: '独立原生服务尚未启动' });
@@ -2378,14 +2603,14 @@ export async function init(router) {
         });
     }));
 
-    router.get('/together/native/now-playing', wrapRoute(async (_request, response) => {
+    router.get('/together/native/now-playing', wrapRoute(async (request, response) => {
         if (rejectTogetherDisabled(response)) {
             return;
         }
         if (!nativeBridge.describe().running) {
             throw new PublicError('独立原生服务尚未启动，请先启动服务并打开网易云桌面客户端', 503);
         }
-        const cookie = activeCookieOrThrow();
+        const { cookie } = requestCookieOrThrow(request);
         const details = await nativeBridge.getStatus();
         const client = details?.client || {};
         const songId = cleanText(client.songId, 80);
@@ -2424,13 +2649,12 @@ export async function init(router) {
         });
     }));
 
-    router.get('/together/room-playlist', wrapRoute(async (_request, response) => {
+    router.get('/together/room-playlist', wrapRoute(async (request, response) => {
         if (rejectTogetherDisabled(response)) {
             return;
         }
-        const { accountId } = getActiveAccount();
-        const cookie = activeCookieOrThrow();
-        response.json(nativeBridge.describe().running
+        const { accountId, cookie } = requestCookieOrThrow(request);
+        response.json(shouldUseNativeRoomMode(request, accountId)
             ? await nativeRoomPlaylistResponse(cookie)
             : await roomPlaylistResponse(accountId, cookie));
     }));
@@ -2443,9 +2667,8 @@ export async function init(router) {
         if (!/^\d{1,20}$/.test(songId)) {
             throw new PublicError('songId 必须是数字歌曲 ID');
         }
-        const { accountId } = getActiveAccount();
-        const cookie = activeCookieOrThrow();
-        if (nativeBridge.describe().running) {
+        const { accountId, cookie } = requestCookieOrThrow(request, { verifyAccountUid: true });
+        if (shouldUseNativeRoomMode(request, accountId)) {
             await nativeBridge.addRoomTrack(songId);
             response.json(await nativeRoomPlaylistResponse(cookie));
             return;
@@ -2467,9 +2690,8 @@ export async function init(router) {
             return;
         }
         const songId = cleanText(request.body?.songId, 80);
-        const { accountId } = getActiveAccount();
-        const cookie = activeCookieOrThrow();
-        if (nativeBridge.describe().running) {
+        const { accountId, cookie } = requestCookieOrThrow(request, { verifyAccountUid: true });
+        if (shouldUseNativeRoomMode(request, accountId)) {
             await nativeBridge.playRoomTrack(songId);
             response.json(await nativeRoomPlaylistResponse(cookie));
             return;
@@ -2481,10 +2703,9 @@ export async function init(router) {
         if (rejectTogetherDisabled(response)) {
             return;
         }
-        const { accountId } = getActiveAccount();
-        const cookie = activeCookieOrThrow();
+        const { accountId, cookie } = requestCookieOrThrow(request, { verifyAccountUid: true });
         const command = request.body?.command;
-        if (nativeBridge.describe().running) {
+        if (shouldUseNativeRoomMode(request, accountId)) {
             await nativeBridge.controlRoom(command);
             response.json(await nativeRoomPlaylistResponse(cookie));
             return;
@@ -2492,9 +2713,9 @@ export async function init(router) {
         response.json(await controlTogetherRoom(accountId, cookie, command));
     }));
 
-    router.post('/together/native/create', wrapRoute(async (_request, response) => {
-        const { accountId, account } = getActiveAccount();
-        await ensureNativeService();
+    router.post('/together/native/create', wrapRoute(async (request, response) => {
+        const { accountId, account } = requestCookieOrThrow(request, { verifyAccountUid: true });
+        await ensureNativeService({ request });
         let result;
         try {
             result = await nativeBridge.createRoom();
@@ -2532,19 +2753,18 @@ export async function init(router) {
         });
     }));
 
-    router.post('/together/native/close', wrapRoute(async (_request, response) => {
-        const { accountId } = getActiveAccount();
+    router.post('/together/native/close', wrapRoute(async (request, response) => {
+        const { accountId } = getRequestAccount(request);
         const result = await nativeBridge.closeRoom();
         roomCache.delete(accountId);
         response.json({ ...result, ok: true, source: 'native' });
     }));
 
-    router.post('/together/create', wrapRoute(async (_request, response) => {
+    router.post('/together/create', wrapRoute(async (request, response) => {
         if (rejectTogetherDisabled(response)) {
             return;
         }
-        const { accountId } = getActiveAccount();
-        const cookie = activeCookieOrThrow();
+        const { accountId, cookie } = requestCookieOrThrow(request, { verifyAccountUid: true });
         const room = await createTogetherRoom(accountId, cookie);
         // 本接口不发送官方邀请卡片，用户需手动加入。
         response.json(room);
@@ -2554,8 +2774,7 @@ export async function init(router) {
         if (rejectTogetherDisabled(response)) {
             return;
         }
-        const { accountId } = getActiveAccount();
-        const cookie = activeCookieOrThrow();
+        const { accountId, cookie } = requestCookieOrThrow(request, { verifyAccountUid: true });
         const share = request.body?.inviteUrl
             ? parseTogetherShareLink(request.body.inviteUrl)
             : {
@@ -2606,16 +2825,15 @@ export async function init(router) {
         });
     }));
 
-    router.get('/together/now-playing', wrapRoute(async (_request, response) => {
+    router.get('/together/now-playing', wrapRoute(async (request, response) => {
         if (rejectTogetherDisabled(response)) {
             return;
         }
-        const { accountId } = getActiveAccount();
-        const cookie = activeCookieOrThrow();
+        const { accountId, cookie } = requestCookieOrThrow(request);
         const { body } = await requestNetease('/listentogether/status', { cookie });
         const current = parseCurrentSong(body);
+        const roomId = syncRoomCacheFromStatus(accountId, current);
         const cachedRoom = roomCache.get(accountId);
-        const roomId = cachedRoom?.roomId || current.roomId;
         if (!current.inRoom && !roomId) {
             throw new PublicError('当前不在一起听房间中', 409);
         }
@@ -2629,25 +2847,35 @@ export async function init(router) {
             syncData = upstreamData(sync.body) || {};
         }
         const playCommand = syncData.playCommand || syncData.playInfo || {};
+        const resolvedSongId = cleanText(
+            playCommand.targetSongId
+            || playCommand.songId
+            || syncData.targetSongId
+            || current.songId
+            || (cachedRoom?.roomId === roomId ? cachedRoom?.songId : ''),
+            80,
+        );
+        const matchesStatusSong = Boolean(
+            !resolvedSongId
+            || (current.songId && String(current.songId) === resolvedSongId),
+        );
         let song = {
-            ...current,
             inRoom: true,
-            songId: cleanText(
-                playCommand.targetSongId
-                || playCommand.songId
-                || syncData.targetSongId
-                || cachedRoom?.songId
-                || current.songId,
-                80,
-            ),
-            progress: Number(playCommand.progress ?? current.progress) || 0,
+            roomId,
+            songId: resolvedSongId,
+            songName: matchesStatusSong ? current.songName : '',
+            artist: matchesStatusSong ? current.artist : '',
+            album: matchesStatusSong ? current.album : '',
+            duration: matchesStatusSong ? current.duration : 0,
+            coverUrl: matchesStatusSong ? current.coverUrl : '',
+            progress: Number(playCommand.progress ?? (matchesStatusSong ? current.progress : 0)) || 0,
         };
         if ((!song.songName || !song.artist) && song.songId) {
             const detail = await requestNetease('/song/detail', {
                 params: { ids: song.songId },
                 cookie,
             });
-            const rawSong = upstreamData(detail.body)?.songs?.[0];
+            const rawSong = (upstreamData(detail.body)?.songs || detail.body?.songs || [])[0];
             if (rawSong) {
                 song = {
                     ...song,
@@ -2655,7 +2883,8 @@ export async function init(router) {
                     artist: (rawSong.ar || rawSong.artists || []).map(item => item.name).filter(Boolean).join(', '),
                     album: cleanText(rawSong.al?.name || rawSong.album?.name, 200),
                     duration: Number(rawSong.dt || rawSong.duration) || song.duration,
-                    coverUrl: cleanText(rawSong.al?.picUrl || rawSong.album?.picUrl, 1000),
+                    coverUrl: normalizeCoverUrl(rawSong.al?.picUrl || rawSong.album?.picUrl)
+                        || cleanText(rawSong.al?.picUrl || rawSong.album?.picUrl, 1000),
                 };
             }
         }
@@ -2663,6 +2892,7 @@ export async function init(router) {
             throw new PublicError('本地 API 暂未返回当前歌曲信息', 502);
         }
         response.json({
+            roomId: song.roomId || undefined,
             songId: song.songId,
             songName: song.songName,
             artist: song.artist,
@@ -2673,30 +2903,48 @@ export async function init(router) {
         });
     }));
 
-    router.post('/together/leave', wrapRoute(async (_request, response) => {
+    router.post('/together/leave', wrapRoute(async (request, response) => {
         if (rejectTogetherDisabled(response)) {
             return;
         }
-        const { accountId } = getActiveAccount();
-        const cookie = activeCookieOrThrow();
+        const { accountId, cookie } = requestCookieOrThrow(request, { verifyAccountUid: true });
         const cached = roomCache.get(accountId);
-        if (cached?.roomId) {
-            await requestNetease('/listentogether/end', {
+        const suppliedRoomId = cleanText(request.body?.roomId, 240);
+        let liveRoomId = '';
+        try {
+            const { body: statusBody } = await requestNetease('/listentogether/status', { cookie });
+            const current = parseCurrentSong(statusBody);
+            liveRoomId = cleanText(current.roomId, 240);
+        } catch (error) {
+            if (!suppliedRoomId && !cached?.roomId) {
+                throw error;
+            }
+        }
+        const targetRoomId = liveRoomId || suppliedRoomId || cleanText(cached?.roomId, 240);
+        if (targetRoomId) {
+            const { body } = await requestNetease('/listentogether/end', {
                 method: 'POST',
-                params: { roomId: cached.roomId },
+                params: { roomId: targetRoomId },
                 cookie,
             });
+            const code = Number(body?.code ?? upstreamData(body)?.code);
+            if (Number.isFinite(code) && code !== 200) {
+                throw new PublicError(cleanText(body?.message || body?.error, 240) || '退出一起听房间失败', 502);
+            }
         }
         roomCache.delete(accountId);
-        response.json({ ok: true });
+        response.json({
+            ok: true,
+            left: Boolean(targetRoomId),
+            roomId: targetRoomId || undefined,
+        });
     }));
 
     router.post('/together/send-invite-dm', wrapRoute(async (request, response) => {
         if (rejectTogetherDisabled(response)) {
             return;
         }
-        const { accountId, account } = getActiveAccount();
-        const cookie = activeCookieOrThrow();
+        const { accountId, account, cookie } = requestCookieOrThrow(request, { verifyAccountUid: true });
         if (!settings.user_netease_id) {
             throw new PublicError('请先在 config.json 配置 user_netease_id');
         }
@@ -2740,17 +2988,17 @@ export async function init(router) {
         // 发送的是普通文字私信，不是官方邀请卡片；收件人需手动点击链接加入。
         response.json({
             ok: true,
+            accountId,
             sentTo: settings.user_netease_id,
             inviteUrl: room.inviteUrl,
         });
     }));
 
-    router.get('/together/message-contacts', wrapRoute(async (_request, response) => {
+    router.get('/together/message-contacts', wrapRoute(async (request, response) => {
         if (rejectTogetherDisabled(response)) {
             return;
         }
-        const { account } = getActiveAccount();
-        const cookie = activeCookieOrThrow();
+        const { account, cookie } = requestCookieOrThrow(request);
         const { body } = await requestNetease('/msg/private', {
             method: 'POST',
             params: { limit: 50, offset: 0 },
@@ -2784,8 +3032,7 @@ export async function init(router) {
         if (rejectTogetherDisabled(response)) {
             return;
         }
-        const { account } = getActiveAccount();
-        const cookie = activeCookieOrThrow();
+        const { account, cookie } = requestCookieOrThrow(request);
         const userId = cleanText(request.params.userId, 80);
         if (!/^\d{1,20}$/.test(userId)) {
             throw new PublicError('私信联系人 ID 无效');
@@ -2814,11 +3061,15 @@ export async function init(router) {
         if (rejectTogetherDisabled(response)) {
             return;
         }
-        const cookie = activeCookieOrThrow();
+        const { accountId, cookie } = requestCookieOrThrow(request, { verifyAccountUid: true });
         const recipientId = cleanText(
             request.body?.userId || settings.user_netease_id,
             80,
         );
+        const expectedRecipientId = cleanText(request.body?.expectedRecipientId, 80);
+        if (expectedRecipientId && expectedRecipientId !== recipientId) {
+            throw new PublicError('私信接收人校验不一致，已拦截发送', 409);
+        }
         const message = cleanMessageText(request.body?.message, 500);
         if (!/^\d{1,20}$/.test(recipientId)) {
             throw new PublicError('请先在 config.json 配置有效的 user_netease_id');
@@ -2843,6 +3094,7 @@ export async function init(router) {
         }
         response.json({
             ok: true,
+            accountId,
             sentTo: recipientId,
             delivery: 'private-message',
         });

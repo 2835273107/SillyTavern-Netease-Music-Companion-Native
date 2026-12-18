@@ -747,6 +747,7 @@ const DECORATIVE_FOOTER_PATTERN = /^[✧✦⋆☆★][^\n]{1,100}[✧✦⋆☆�
 const state = {
     accounts: [],
     activeAccountId: '',
+    activeAccountUid: '',
     accountEpoch: 0,
     loggedIn: false,
     busy: false,
@@ -775,6 +776,8 @@ const state = {
     playerQueue: [],
     playerQueueIndex: -1,
     playerAutoAdvancing: false,
+    recentAutoPlayedIds: [],
+    lyricSongId: '',
     lyricLines: [],
     lyricTimes: [],
     lyricHasTranslation: false,
@@ -785,14 +788,18 @@ const state = {
     roomPlaylistCurrentId: '',
     comments: [],
     messageContacts: [],
+    preferredMessageUserId: '',
     selectedMessageContactId: '',
     messageLoadToken: 0,
     messageHistoryContactId: '',
     messageHistory: [],
     generatedTogetherReplies: [],
     generatedTogetherReplyContactId: '',
+    generatedTogetherReplyAccountId: '',
+    generatedTogetherReplyAccountUid: '',
     secondaryAiConfig: null,
     commentedSongIds: new Set(),
+    commentedSongsMeta: new Map(),
     commentingSongIds: new Set(),
     characterNameListeners: [],
     qrObserver: null,
@@ -1210,12 +1217,36 @@ function rememberLyrics(songId, lyrics) {
     }
 }
 
-async function api(path, { method = 'GET', body, timeoutMs = API_DEFAULT_TIMEOUT_MS } = {}) {
+function currentTogetherMode() {
+    const selected = element('nmcnativeTogetherMode')?.value
+        || extension_settings[EXTENSION_KEY]?.togetherCreationMode
+        || 'local';
+    return selected === 'native' ? 'native' : 'local';
+}
+
+function shouldAttachTabAccountHeader(path) {
+    return !/^\/(?:switch-account|add-account|remove-account|rename-account|secondary-ai\/)/.test(String(path || ''));
+}
+
+async function api(path, { method = 'GET', body, timeoutMs = API_DEFAULT_TIMEOUT_MS, accountId = undefined } = {}) {
+    const headers = { ...getRequestHeaders() };
+    const effectiveAccountId = accountId !== undefined
+        ? String(accountId || '').trim()
+        : String(state.activeAccountId || '').trim();
+    if (effectiveAccountId && shouldAttachTabAccountHeader(path)) {
+        headers['X-NMCNative-Account'] = effectiveAccountId;
+        if (effectiveAccountId === String(state.activeAccountId || '') && state.activeAccountUid) {
+            headers['X-NMCNative-Account-Uid'] = String(state.activeAccountUid);
+        }
+    }
+    if (String(path || '').startsWith('/together/')) {
+        headers['X-NMCNative-Together-Mode'] = currentTogetherMode();
+    }
     let response;
     try {
         response = await fetch(`${backendBase()}${path}`, {
             method,
-            headers: getRequestHeaders(),
+            headers,
             body: body === undefined ? undefined : JSON.stringify(body),
             signal: timeoutMs > 0 && typeof AbortSignal?.timeout === 'function'
                 ? AbortSignal.timeout(timeoutMs)
@@ -1239,12 +1270,17 @@ async function api(path, { method = 'GET', body, timeoutMs = API_DEFAULT_TIMEOUT
     return payload;
 }
 
-function assertSameAccount(expectedEpoch, expectedAccountId = '') {
+function assertSameAccount(expectedEpoch, expectedAccountId = '', expectedAccountUid = '') {
     if (
         state.accountEpoch !== expectedEpoch
         || (expectedAccountId && String(state.activeAccountId) !== String(expectedAccountId))
+        || (
+            expectedAccountUid
+            && state.activeAccountUid
+            && String(state.activeAccountUid) !== String(expectedAccountUid)
+        )
     ) {
-        throw new Error('操作期间活动账号已切换，已取消后续写入以避免串号');
+        throw new Error('操作期间活动账号已切换或重新扫码，已取消后续写入以避免串号');
     }
 }
 
@@ -1337,15 +1373,15 @@ function renderAccounts() {
     if (!select) {
         return;
     }
-    const selected = select.value || state.activeAccountId;
+    const desired = state.activeAccountId || select.value;
     select.replaceChildren();
     for (const account of state.accounts) {
         const nickname = account.nickname ? `（${account.nickname}）` : '';
         select.append(option(account.id, `${account.label}${nickname}`));
     }
-    const fallback = state.accounts.some(item => item.id === selected)
-        ? selected
-        : state.activeAccountId;
+    const fallback = state.accounts.some(item => item.id === desired)
+        ? desired
+        : (state.accounts[0]?.id || '');
     if (fallback) {
         select.value = fallback;
     }
@@ -1353,7 +1389,7 @@ function renderAccounts() {
     const deleteButton = element('nmcnativeDeleteAccount');
     if (deleteButton) {
         const chosen = select.value;
-        deleteButton.disabled = !chosen || chosen === state.activeAccountId || state.accounts.length <= 1;
+        deleteButton.disabled = state.busy || !chosen || state.accounts.length <= 1;
     }
 }
 
@@ -1538,7 +1574,11 @@ function renderPlaylistChoices({
         }
 
         row.addEventListener('click', event => {
-            select.value = String(playlist.id);
+            const targetPlaylistId = String(playlist.id);
+            if (![...select.options].some(item => item.value === targetPlaylistId)) {
+                select.append(option(targetPlaylistId, playlist.name || targetPlaylistId));
+            }
+            select.value = targetPlaylistId;
             updatePlaylistChoiceSelection(listId, select.value);
             if (onPeekTracks && event.target.closest?.('[data-playlist-action="tracks"]')) {
                 onPeekTracks(playlist);
@@ -1570,7 +1610,7 @@ function renderPlayerPlaylistChoices() {
             );
             void withBusy(
                 `正在播放歌单「${playlist.name || '未命名歌单'}」...`,
-                () => loadPlayerPlaylistTracks({ autoplay: true }),
+                () => loadPlayerPlaylistTracks({ autoplay: true, playlistId: playlist.id }),
             );
         },
         onPeekTracks: playlist => {
@@ -1585,7 +1625,7 @@ function renderPlayerPlaylistChoices() {
             }
             state.playerPlaylistTracks = [];
             renderPlayerPlaylistTrackChoices('正在读取歌曲...');
-            void withBusy('正在读取歌单曲目...', () => loadPlayerPlaylistTracks({ autoplay: false }));
+            void withBusy('正在读取歌单曲目...', () => loadPlayerPlaylistTracks({ autoplay: false, playlistId: playlist.id }));
         },
     });
     const searchWrap = element('nmcnativePlayerPlaylistSearchField');
@@ -1806,11 +1846,13 @@ async function saveSecondaryAiConfig() {
     }
 }
 
-async function refreshStatus({ silent = false } = {}) {
+async function refreshStatus({ silent = false, accountId = undefined } = {}) {
     try {
-        const status = await api('/status');
+        const status = await api('/status', { accountId });
         state.accounts = Array.isArray(status.accounts) ? status.accounts : [];
         state.activeAccountId = String(status.activeAccountId || '');
+        const matchedAccount = state.accounts.find(item => item.id === state.activeAccountId);
+        state.activeAccountUid = String(status.userId || matchedAccount?.userId || '');
         state.loggedIn = status.loggedIn === true;
         state.togetherEnabled = status.togetherEnabled === true;
         renderSecondaryAiConfig(status.secondaryAi || {});
@@ -1839,6 +1881,21 @@ async function refreshStatus({ silent = false } = {}) {
             setMessage(error?.message || String(error), 'error');
         }
         throw error;
+    }
+}
+
+function clearCommentedSongsForAccount(accountId) {
+    const prefix = `${accountId || 'account'}:`;
+    for (const key of [...state.commentedSongIds]) {
+        if (key.startsWith(prefix)) {
+            state.commentedSongIds.delete(key);
+            state.commentedSongsMeta.delete(key);
+        }
+    }
+    for (const key of [...state.commentingSongIds]) {
+        if (key.startsWith(prefix)) {
+            state.commentingSongIds.delete(key);
+        }
     }
 }
 
@@ -1881,9 +1938,22 @@ async function checkQr(key, targetAccountId, token) {
             keepPolling = false;
             stopLoginPolling();
             closeQrPanel();
-            setMessage(`账号 ${accountName(targetAccountId)} 登录成功。`, 'success');
-            await refreshStatus({ silent: true });
-            await Promise.allSettled([refreshCurrentPlaylist(), refreshPlaylists(), refreshPlayerPlaylists()]);
+            state.accountEpoch += 1;
+            const loggedInAccountId = String(result.accountId || targetAccountId);
+            state.activeAccountId = loggedInAccountId;
+            state.activeAccountUid = String(result.userId || '');
+            clearCommentedSongsForAccount(loggedInAccountId);
+            stopTogetherPolling();
+            resetTogetherPanel();
+            resetTogetherMessageState();
+            resetPlaylistControls();
+            const status = await refreshStatus({ silent: true, accountId: loggedInAccountId });
+            const tasks = [refreshCurrentPlaylist(), refreshPlaylists(), refreshPlayerPlaylists()];
+            if (status.togetherEnabled) {
+                tasks.push(refreshTogetherState(), refreshTogetherMessageContacts());
+            }
+            await Promise.allSettled(tasks);
+            setMessage(`账号 ${accountName(loggedInAccountId)} 登录成功。`, 'success');
             return;
         }
         if (result.code === 800) {
@@ -1994,15 +2064,19 @@ function resetTogetherMessageState() {
     stopMessagePolling();
     state.messageLoadToken += 1;
     state.messageContacts = [];
+    state.preferredMessageUserId = '';
     state.selectedMessageContactId = '';
     state.messageHistoryContactId = '';
     state.messageHistory = [];
     state.generatedTogetherReplies = [];
     state.generatedTogetherReplyContactId = '';
+    state.generatedTogetherReplyAccountId = '';
+    state.generatedTogetherReplyAccountUid = '';
     renderMessageContacts();
     renderTogetherMessageHistory();
     setText('nmcnativeTogetherMessageState', '尚未读取网易云私信');
     updateMessageReplyAvailability();
+    updateSpeakSongButtonLabel();
     renderTogetherReplyLog();
 }
 
@@ -3167,7 +3241,7 @@ async function getSongLyricsText(song, { maxChars = 0 } = {}) {
     }
     let lyrics = state.lyricCache.get(songId) || '';
     if (!lyrics) {
-        if (String(state.playerSong?.id || '') === songId && state.lyricLines.length) {
+        if (String(state.lyricSongId || '') === songId && state.lyricLines.length) {
             lyrics = lyricLinesAsText(state.lyricLines);
         } else {
             try {
@@ -3336,19 +3410,43 @@ function renderPlayerProgress() {
     updateExternalPlayerWidgets();
 }
 
+function buildSongAudioUrl(songId, loadToken) {
+    const accountParam = state.activeAccountId
+        ? `&accountId=${encodeURIComponent(state.activeAccountId)}`
+        : '';
+    return `${backendBase()}/song-audio/${encodeURIComponent(songId)}?level=standard&v=${encodeURIComponent(loadToken)}${accountParam}`;
+}
+
+function syncPlayerSelectedTrackInputs(songId) {
+    const targetId = String(songId || '');
+    for (const selectId of ['nmcnativePlayerPlaylistTrack', 'nmcnativePlayerSearchResults']) {
+        const select = element(selectId);
+        if (!select) {
+            continue;
+        }
+        if (targetId && [...select.options].some(opt => opt.value === targetId)) {
+            select.value = targetId;
+        }
+    }
+}
+
 async function reportAudioLoadFailure(songId, songName, expectedLoadToken) {
     if (!songId || expectedLoadToken !== state.playerLoadToken) {
-        return;
+        return '';
     }
     let detail = '';
     try {
+        const probeHeaders = {
+            ...getRequestHeaders(),
+            Range: 'bytes=0-0',
+        };
+        if (state.activeAccountId) {
+            probeHeaders['X-NMCNative-Account'] = String(state.activeAccountId);
+        }
         const probe = await fetch(
-            `${backendBase()}/song-audio/${encodeURIComponent(songId)}?level=standard&v=${encodeURIComponent(expectedLoadToken)}`,
+            buildSongAudioUrl(songId, expectedLoadToken),
             {
-                headers: {
-                    ...getRequestHeaders(),
-                    Range: 'bytes=0-0',
-                },
+                headers: probeHeaders,
                 signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(8000) : undefined,
             },
         );
@@ -3361,14 +3459,13 @@ async function reportAudioLoadFailure(songId, songName, expectedLoadToken) {
     } catch {
         // Fall back to standard message below.
     }
+    const reason = detail || '歌曲可能需要会员、已下架或当前账号无权播放。';
     if (expectedLoadToken !== state.playerLoadToken) {
-        return;
+        return reason;
     }
     const titlePrefix = songName ? `播放《${songName}》失败：` : '音频加载失败：';
-    setMessage(
-        `${titlePrefix}${detail || '歌曲可能需要会员、已下架或当前账号无权播放。'}`,
-        'error',
-    );
+    setMessage(`${titlePrefix}${reason}`, 'error');
+    return reason;
 }
 
 async function loadPlayerSong(song, { autoplay = false, queue = null } = {}) {
@@ -3376,6 +3473,7 @@ async function loadPlayerSong(song, { autoplay = false, queue = null } = {}) {
         throw new Error('缺少歌曲 ID');
     }
     const loadToken = ++state.playerLoadToken;
+    const previousSongId = String(state.playerSong?.id || '');
     state.playerSong = {
         id: String(song.id),
         name: String(song.name || song.songName || song.song_name || '未知歌曲'),
@@ -3383,6 +3481,20 @@ async function loadPlayerSong(song, { autoplay = false, queue = null } = {}) {
         album: String(song.album || ''),
         coverUrl: String(song.coverUrl || ''),
     };
+    // Clear previous song's in-memory lyric lines immediately before any async audio.play()
+    // so concurrent readers never associate the previous song's lyrics with the new song ID.
+    state.lyricSongId = '';
+    state.lyricLines = [];
+    state.lyricIndex = -1;
+    syncPlayerSelectedTrackInputs(state.playerSong.id);
+    if (previousSongId && previousSongId !== state.playerSong.id) {
+        state.comments = [];
+        setText('nmcnativeGeneratedComment', '');
+        const commentsContainer = element('nmcnativeSongComments');
+        if (commentsContainer) {
+            commentsContainer.innerHTML = '<p class="nmcnative-comment-empty">点击「查看热评」加载当前歌曲评论</p>';
+        }
+    }
     if (Array.isArray(queue)) {
         state.playerQueue = queue.filter(item => item?.id);
         state.playerQueueIndex = state.playerQueue.findIndex(
@@ -3405,6 +3517,7 @@ async function loadPlayerSong(song, { autoplay = false, queue = null } = {}) {
         [state.playerSong.artist, state.playerSong.album].filter(Boolean).join(' · ') || '未知歌手',
     );
     renderArtworkSlot(element('nmcnativePlayerCover'), state.playerSong.coverUrl, 'fa-music');
+    renderPlayerLyrics();
     updateExternalPlayerWidgets();
     if (!state.playerSong.coverUrl) {
         const songIdForCover = state.playerSong.id;
@@ -3429,43 +3542,65 @@ async function loadPlayerSong(song, { autoplay = false, queue = null } = {}) {
     }
     const audio = element('nmcnativePlayerAudio');
     if (!audio) {
-        return;
+        return {
+            ok: false,
+            played: false,
+            autoplayBlocked: false,
+            error: '播放器音频节点未就绪',
+            song: state.playerSong,
+        };
     }
     try {
         audio.pause();
     } catch {
         // Ignore pause errors on uninitialized media elements.
     }
-    audio.src = `${backendBase()}/song-audio/${encodeURIComponent(state.playerSong.id)}?level=standard&v=${loadToken}`;
+    audio.src = buildSongAudioUrl(state.playerSong.id, loadToken);
     audio.dataset.songId = state.playerSong.id;
     audio.dataset.loadToken = String(loadToken);
     audio.load();
     renderPlayerProgress();
+    let played = !autoplay;
+    let autoplayBlocked = false;
+    let playErrorText = '';
     if (autoplay) {
         try {
             await audio.play();
+            played = true;
             if (loadToken === state.playerLoadToken) {
                 setMessage(`正在酒馆中播放《${state.playerSong.name}》。`, 'success');
             }
         } catch (playError) {
-            if (loadToken === state.playerLoadToken) {
-                if (playError?.name === 'NotAllowedError') {
-                    setMessage('浏览器阻止了自动播放，请点击播放器上的播放按钮。', 'info');
-                } else if (playError?.name !== 'AbortError') {
-                    await reportAudioLoadFailure(state.playerSong.id, state.playerSong.name, loadToken);
+            played = false;
+            if (playError?.name === 'NotAllowedError') {
+                autoplayBlocked = true;
+                playErrorText = '浏览器阻止了自动播放，请点击播放器上的播放按钮。';
+                if (loadToken === state.playerLoadToken) {
+                    setMessage(playErrorText, 'info');
                 }
+            } else if (playError?.name === 'AbortError') {
+                playErrorText = '播放已被新的切歌操作中断';
+            } else if (loadToken === state.playerLoadToken) {
+                playErrorText = await reportAudioLoadFailure(state.playerSong.id, state.playerSong.name, loadToken);
+            } else {
+                playErrorText = String(playError?.message || playError || '音频播放失败');
             }
         }
     }
     if (loadToken !== state.playerLoadToken) {
-        return;
+        return {
+            ok: played,
+            played,
+            autoplayBlocked,
+            error: playErrorText,
+            song: state.playerSong,
+        };
     }
-    state.lyricLines = [];
-    renderPlayerLyrics();
     try {
         const songId = state.playerSong.id;
         const lyric = await api(`/lyric?song_id=${encodeURIComponent(songId)}`, { timeoutMs: 30_000 });
-        if (loadToken === state.playerLoadToken && audio.dataset.songId === songId) {
+        if (loadToken === state.playerLoadToken && String(state.playerSong?.id || '') === songId && audio.dataset.songId === songId) {
+            state.lyricSongId = songId;
             state.lyricLines = parseLrc(lyric.lyric, lyric.translated);
             renderPlayerLyrics();
             const lyricsText = lyricLinesAsText(state.lyricLines);
@@ -3478,6 +3613,13 @@ async function loadPlayerSong(song, { autoplay = false, queue = null } = {}) {
             setMessage(error?.message || '歌词读取失败', 'error');
         }
     }
+    return {
+        ok: played,
+        played,
+        autoplayBlocked,
+        error: playErrorText,
+        song: state.playerSong,
+    };
 }
 
 async function refreshPlayerPlaylists() {
@@ -3622,10 +3764,19 @@ function renderPlayerPlaylistTrackChoices(emptyText = '') {
     });
 }
 
-async function loadPlayerPlaylistTracks({ silent = false, autoplay = false } = {}) {
-    const playlistId = element('nmcnativePlayerPlaylist')?.value;
+async function loadPlayerPlaylistTracks({ silent = false, autoplay = false, playlistId: explicitPlaylistId = '' } = {}) {
+    const selectNode = element('nmcnativePlayerPlaylist');
+    const playlistId = String(explicitPlaylistId || selectNode?.value || '').trim();
     if (!playlistId) {
         throw new Error('请先选择歌单');
+    }
+    if (selectNode) {
+        if (![...selectNode.options].some(opt => opt.value === playlistId)) {
+            const known = state.playerPlaylists.find(item => String(item.id) === playlistId)
+                || state.playlists.find(item => String(item.id) === playlistId);
+            selectNode.append(option(playlistId, known?.name || playlistId));
+        }
+        selectNode.value = playlistId;
     }
     const result = await api(`/player/playlist-tracks/${encodeURIComponent(playlistId)}?limit=500`);
     state.playerPlaylistTracks = Array.isArray(result.songs) ? result.songs : [];
@@ -3814,6 +3965,51 @@ function hasActiveCharacterOrGroup() {
     return hasCard || Boolean(context?.groupId);
 }
 
+function pickAutoNextCandidates(queue, currentId, currentIndex, limit = 8) {
+    const safeQueue = Array.isArray(queue) ? queue.filter(item => item?.id) : [];
+    const pool = safeQueue.filter(item => String(item.id) !== String(currentId));
+    if (pool.length <= limit) {
+        return pool;
+    }
+    const chosen = [];
+    const chosenIds = new Set();
+    const recentIds = new Set(state.recentAutoPlayedIds.slice(-6).map(String));
+    const addCandidate = candidate => {
+        const id = String(candidate?.id || '');
+        if (!id || id === String(currentId) || chosenIds.has(id)) {
+            return;
+        }
+        chosenIds.add(id);
+        chosen.push(candidate);
+    };
+    if (currentIndex >= 0) {
+        for (let step = 1; step <= 2 && chosen.length < Math.min(2, limit); step += 1) {
+            const neighbor = safeQueue[(currentIndex + step) % safeQueue.length];
+            if (neighbor && String(neighbor.id) !== String(currentId)) {
+                addCandidate(neighbor);
+            }
+        }
+    }
+    const freshRemainder = pool.filter(item => !chosenIds.has(String(item.id)) && !recentIds.has(String(item.id)));
+    const fallbackRemainder = pool.filter(item => !chosenIds.has(String(item.id)) && recentIds.has(String(item.id)));
+    const sampleFrom = list => {
+        const copy = [...list];
+        for (let index = copy.length - 1; index > 0 && chosen.length < limit; index -= 1) {
+            const swapIndex = Math.floor(Math.random() * (index + 1));
+            [copy[index], copy[swapIndex]] = [copy[swapIndex], copy[index]];
+            addCandidate(copy[index]);
+        }
+        if (copy.length && chosen.length < limit) {
+            addCandidate(copy[0]);
+        }
+    };
+    sampleFrom(freshRemainder);
+    if (chosen.length < limit) {
+        sampleFrom(fallbackRemainder);
+    }
+    return chosen.slice(0, limit);
+}
+
 async function playNextPlayerSong({ automatic = false } = {}) {
     if (automatic && !extension_settings[EXTENSION_KEY].continuousPlayback) {
         return;
@@ -3841,9 +4037,7 @@ async function playNextPlayerSong({ automatic = false } = {}) {
             && state.playerQueue.length > 1
             && (hasActiveCharacterOrGroup() || secondaryAiModuleEnabled('autoNext'))
         ) {
-            const queueCandidates = state.playerQueue
-                .filter(item => String(item.id) !== currentId)
-                .slice(0, 8);
+            const queueCandidates = pickAutoNextCandidates(state.playerQueue, currentId, currentIndex, 8);
             const [currentSongContext, candidates] = await Promise.all([
                 songContextForGeneration(state.playerSong, { maxLyricChars: 1000 }),
                 Promise.all(queueCandidates.map(async item => ({
@@ -3862,8 +4056,10 @@ async function playNextPlayerSong({ automatic = false } = {}) {
                     { candidateGuard: false, task: 'autoNext', structured: true },
                 );
                 const parsed = parseJsonReply(reply);
-                selected = state.playerQueue.find(
-                    item => String(item.id) === String(parsed.songId),
+                // Strictly match against queueCandidates (which excludes currentId) so
+                // a model echoing currentSong's ID can never replay the finished song in a loop.
+                selected = queueCandidates.find(
+                    item => String(item.id) === String(parsed?.songId),
                 ) || null;
             } catch {
                 selected = null;
@@ -3880,6 +4076,12 @@ async function playNextPlayerSong({ automatic = false } = {}) {
         }
         if (!selected) {
             throw new Error('无法选择下一首歌曲');
+        }
+        if (automatic && selected.id) {
+            state.recentAutoPlayedIds.push(String(selected.id));
+            if (state.recentAutoPlayedIds.length > 20) {
+                state.recentAutoPlayedIds.splice(0, state.recentAutoPlayedIds.length - 20);
+            }
         }
         await loadPlayerSong(selected, {
             autoplay: true,
@@ -4071,6 +4273,47 @@ function selectedMessageContact() {
     ) || null;
 }
 
+function canResendGeneratedReply(selectedId = String(state.selectedMessageContactId || '')) {
+    if (!selectedId || state.generatedTogetherReplies.length === 0) {
+        return false;
+    }
+    if (
+        state.generatedTogetherReplyContactId
+        && String(state.generatedTogetherReplyContactId) !== selectedId
+    ) {
+        return false;
+    }
+    if (
+        state.generatedTogetherReplyAccountId
+        && String(state.generatedTogetherReplyAccountId) !== String(state.activeAccountId || '')
+    ) {
+        return false;
+    }
+    if (
+        state.generatedTogetherReplyAccountUid
+        && state.activeAccountUid
+        && String(state.generatedTogetherReplyAccountUid) !== String(state.activeAccountUid)
+    ) {
+        return false;
+    }
+    return true;
+}
+
+function updateSpeakSongButtonLabel() {
+    const button = element('nmcnativeSpeakSong');
+    if (!button) {
+        return;
+    }
+    const contact = selectedMessageContact();
+    const characterName = activeCharacterName();
+    const recipientSuffix = contact?.name ? ` → ${contact.name}` : '';
+    button.dataset.nmcnativeCharTemplate = `让 {char} 聊这首${recipientSuffix}`;
+    button.textContent = `让 ${characterName} 聊这首${recipientSuffix}`;
+    button.title = contact
+        ? `生成听歌短句并私信发给网易云联系人：${contact.name} (ID: ${contact.id})`
+        : '请先在下方私信列表中选择要接收私信的联系人';
+}
+
 function updateMessageReplyAvailability() {
     const selectedId = String(state.selectedMessageContactId || '');
     const generateButton = element('nmcnativeGenerateTogetherReply');
@@ -4082,14 +4325,9 @@ function updateMessageReplyAvailability() {
     }
     const resendButton = element('nmcnativeResendTogetherReply');
     if (resendButton) {
-        resendButton.disabled = state.busy
-            || !selectedId
-            || state.generatedTogetherReplies.length === 0
-            || (
-                Boolean(state.generatedTogetherReplyContactId)
-                && state.generatedTogetherReplyContactId !== selectedId
-            );
+        resendButton.disabled = state.busy || !canResendGeneratedReply(selectedId);
     }
+    updateSpeakSongButtonLabel();
 }
 
 function renderMessageContacts() {
@@ -4174,7 +4412,7 @@ function renderTogetherMessageHistory() {
         return;
     }
     const characterName = activeCharacterName();
-    const userName = activeUserName();
+    const contactName = selectedMessageContact()?.name || activeUserName();
     for (const message of state.messageHistory) {
         const bubble = document.createElement('div');
         const side = message.sender === 'contact' ? 'contact' : message.sender === 'character' ? 'character' : 'user';
@@ -4182,7 +4420,9 @@ function renderTogetherMessageHistory() {
         const meta = document.createElement('span');
         meta.className = 'nmcnative-chat-meta';
         meta.textContent = [
-            message.sender === 'user' || message.sender === 'character' ? characterName : userName,
+            message.sender === 'user' || message.sender === 'character'
+                ? characterName
+                : (message.senderName && message.senderName !== '你' ? message.senderName : contactName),
             formatPrivateMessageTime(message.time),
         ].filter(Boolean).join(' · ');
         const text = document.createElement('span');
@@ -4229,14 +4469,19 @@ async function refreshTogetherMessageContacts() {
         return null;
     }
     state.messageContacts = Array.isArray(result.contacts) ? result.contacts : [];
+    state.preferredMessageUserId = String(result.preferredUserId || '').trim();
     const selectedStillExists = state.messageContacts.some(
         contact => String(contact.id) === String(state.selectedMessageContactId),
     );
     if (!selectedStillExists) {
-        const preferred = state.messageContacts.find(
-            contact => String(contact.id) === String(result.preferredUserId || ''),
-        );
-        const nextId = String(preferred?.id || state.messageContacts[0]?.id || '');
+        // Only auto-select the explicitly configured user_netease_id if present in contacts.
+        // Never silently auto-select an unrelated recent contact (prevents sending private RP DMs to strangers).
+        const preferred = state.preferredMessageUserId
+            ? state.messageContacts.find(
+                contact => String(contact.id) === state.preferredMessageUserId,
+            )
+            : null;
+        const nextId = String(preferred?.id || '');
         if (nextId !== String(state.selectedMessageContactId)) {
             state.selectedMessageContactId = nextId;
             state.messageHistoryContactId = '';
@@ -4244,12 +4489,18 @@ async function refreshTogetherMessageContacts() {
         }
     }
     renderMessageContacts();
+    updateSpeakSongButtonLabel();
     if (state.selectedMessageContactId) {
         await loadTogetherMessageHistory(state.selectedMessageContactId, { token: loadToken });
     } else {
         state.messageHistoryContactId = '';
         state.messageHistory = [];
-        setText('nmcnativeTogetherMessageState', '没有可读取的私信联系人');
+        setText(
+            'nmcnativeTogetherMessageState',
+            state.messageContacts.length
+                ? `已读取 ${state.messageContacts.length} 位联系人，请手动点选私信对象`
+                : '没有可读取的私信联系人',
+        );
         renderTogetherMessageHistory();
     }
     return result;
@@ -4305,28 +4556,103 @@ function startMessagePolling() {
     }, 4000);
 }
 
+function looksLikeRawJsonArtifact(value) {
+    const trimmed = String(value || '').trim();
+    if (!trimmed) {
+        return true;
+    }
+    if (/^[\[\]{}",:\s]+$/.test(trimmed)) {
+        return true;
+    }
+    if (/^(?:null|undefined|true|false)$/i.test(trimmed)) {
+        return true;
+    }
+    if (/^\s*(?:\{[\s\S]*\}|\[[\s\S]*\])\s*$/.test(trimmed)) {
+        return true;
+    }
+    if (/^\s*(?:\{\s*"[^"]*"\s*:|\[\s*\{|"(?:messages?|selected|songId|content|comment|keywords)"\s*:)/i.test(trimmed)) {
+        return true;
+    }
+    return false;
+}
+
+function extractGeneratedSingleText(reply) {
+    const raw = stripReasoningArtifacts(reply);
+    const withoutFence = raw.replace(/^```(?:json|text|markdown|md)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    if (!withoutFence) {
+        return '';
+    }
+    if (/^[\[{]/.test(withoutFence)) {
+        try {
+            const parsed = parseJsonReply(withoutFence);
+            if (Array.isArray(parsed)) {
+                const first = parsed.find(item => typeof item === 'string' && item.trim());
+                return first ? extractGeneratedSingleText(first) : '';
+            }
+            if (parsed && typeof parsed === 'object') {
+                for (const key of ['content', 'comment', 'message', 'reply', 'text']) {
+                    if (typeof parsed[key] === 'string' && parsed[key].trim()) {
+                        return extractGeneratedSingleText(parsed[key]);
+                    }
+                }
+                if (Array.isArray(parsed.messages)) {
+                    const joined = parsed.messages
+                        .filter(item => typeof item === 'string' && item.trim())
+                        .map(item => sanitizeGeneratedText(item))
+                        .filter(item => item && !looksLikeRawJsonArtifact(item))
+                        .join(' ');
+                    return joined.trim();
+                }
+            }
+            return '';
+        } catch {
+            // Broken JSON fragments starting with { or [ must never be posted publicly.
+            return '';
+        }
+    }
+    const cleaned = sanitizeGeneratedText(withoutFence);
+    return looksLikeRawJsonArtifact(cleaned) ? '' : cleaned;
+}
+
 function parseCharacterMessages(reply) {
+    const raw = stripReasoningArtifacts(reply);
+    const withoutFence = raw.replace(/^```(?:json|text|markdown|md)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    if (!withoutFence) {
+        return [];
+    }
     let values = [];
+    let parsedAsJson = false;
     try {
-        const parsed = parseJsonReply(reply);
-        if (Array.isArray(parsed?.messages)) {
+        const parsed = parseJsonReply(withoutFence);
+        parsedAsJson = true;
+        if (Array.isArray(parsed)) {
+            values = parsed;
+        } else if (Array.isArray(parsed?.messages)) {
             values = parsed.messages;
         } else if (typeof parsed?.message === 'string') {
             values = [parsed.message];
+        } else if (typeof parsed?.reply === 'string') {
+            values = [parsed.reply];
+        } else if (typeof parsed?.content === 'string') {
+            values = [parsed.content];
         }
     } catch {
-        // Fall back to one message per line below.
+        // Fall back to plain-text lines only when the output was not JSON or broken JSON syntax.
     }
-    if (!values.length) {
-        values = String(reply || '')
+    if (!parsedAsJson) {
+        if (/^[\[{]/.test(withoutFence) || looksLikeRawJsonArtifact(withoutFence)) {
+            return [];
+        }
+        values = withoutFence
             .split(/\n+/)
             .map(value => value.replace(/^[-*\d.、\s]+/, ''));
     }
     return values
+        .filter(value => typeof value === 'string')
         .map(value => sanitizeGeneratedText(value)
             .replace(/^[“”"'「」]+|[“”"'「」]+$/g, '')
             .trim())
-        .filter(Boolean)
+        .filter(value => value && !looksLikeRawJsonArtifact(value))
         .slice(0, 3)
         .map(value => truncateGeneratedText(value, TOGETHER_REPLY_CHAR_LIMIT));
 }
@@ -4334,12 +4660,18 @@ function parseCharacterMessages(reply) {
 async function sendCharacterPrivateMessage(message, contactId) {
     const targetId = String(contactId || '');
     const content = truncateGeneratedText(message, 500);
-    if (!content || !targetId) {
+    if (!content || !targetId || looksLikeRawJsonArtifact(content)) {
         throw new Error('没有可发送的私信内容');
     }
     await api('/together/send-message', {
         method: 'POST',
-        body: { message: content, userId: targetId },
+        body: {
+            message: content,
+            userId: targetId,
+            expectedRecipientId: targetId,
+            accountId: state.activeAccountId || undefined,
+            expectedAccountUid: state.activeAccountUid || undefined,
+        },
     });
     if (
         String(state.selectedMessageContactId) === targetId
@@ -4366,6 +4698,7 @@ async function generateTogetherReply() {
     const targetContactName = contact.name;
     const startEpoch = state.accountEpoch;
     const startAccountId = state.activeAccountId;
+    const startAccountUid = state.activeAccountUid;
     if (state.messageHistoryContactId !== targetContactId || !state.messageHistory.length) {
         throw new Error('当前联系人的聊天记录尚未加载完成或没有可回复的文字消息');
     }
@@ -4377,11 +4710,11 @@ async function generateTogetherReply() {
             ? (await songContextForGeneration(currentSong, { maxLyricChars: 6000 })).text
             : '当前没有读取到正在播放的歌曲，也没有可用歌词。'
         : '本次私信生成未启用歌词参考。只根据聊天记录、角色人设、世界书和预设回复；不要引用或编造歌词。';
-    const userSpeaker = activeUserName();
+    const contactSpeaker = targetContactName || activeUserName();
     const charSpeaker = activeCharacterName();
     const conversation = historySnapshot
         .map(message => {
-            const speaker = message.sender === 'contact' ? userSpeaker : charSpeaker;
+            const speaker = message.sender === 'contact' ? contactSpeaker : charSpeaker;
             return `${speaker}：${truncateGeneratedText(message.text, 260).replace(/\n+/g, ' ')}`;
         })
         .join('\n');
@@ -4400,7 +4733,7 @@ async function generateTogetherReply() {
         task: 'private',
         structured: true,
     });
-    assertSameAccount(startEpoch, startAccountId);
+    assertSameAccount(startEpoch, startAccountId, startAccountUid);
     if (String(state.selectedMessageContactId) !== targetContactId) {
         throw new Error('生成期间私信联系人已切换，已取消自动发送以避免发错对象');
     }
@@ -4412,24 +4745,26 @@ async function generateTogetherReply() {
     const characterName = activeCharacterName();
     state.generatedTogetherReplies = messages.map(text => ({ text, status: 'pending' }));
     state.generatedTogetherReplyContactId = targetContactId;
+    state.generatedTogetherReplyAccountId = String(state.activeAccountId || '');
+    state.generatedTogetherReplyAccountUid = String(state.activeAccountUid || '');
     renderTogetherReplyLog();
     const combinedMessage = truncateGeneratedText(messages.join('\n\n'), 500);
     setConnectionState(`${characterName} 正在合并为一条私信发送...`, 'loading');
     try {
         await sendCharacterPrivateMessage(combinedMessage, targetContactId);
-        for (const reply of state.generatedTogetherReplies) {
-            reply.status = 'merged';
+        for (const replyItem of state.generatedTogetherReplies) {
+            replyItem.status = 'merged';
         }
         renderTogetherReplyLog();
         setMessage(
-            `${characterName} 已将 ${messages.length} 段回复合并为一条私信发送。`,
+            `${characterName} 已将 ${messages.length} 段回复合并私信给「${targetContactName}」。`,
             'success',
         );
         setConnectionState(`${characterName} 已合并发送 ${messages.length} 段`, 'success');
     } catch (error) {
-        for (const reply of state.generatedTogetherReplies) {
-            reply.status = 'failed';
-            reply.error = String(error?.message || error);
+        for (const replyItem of state.generatedTogetherReplies) {
+            replyItem.status = 'failed';
+            replyItem.error = String(error?.message || error);
         }
         renderTogetherReplyLog();
         setMessage(
@@ -4444,6 +4779,7 @@ async function generateTogetherReply() {
 async function speakCurrentSongToUser() {
     const startEpoch = state.accountEpoch;
     const startAccountId = state.activeAccountId;
+    const startAccountUid = state.activeAccountUid;
     if (!state.currentSong && !state.playerSong) {
         await pollTogetherSongOnce();
     }
@@ -4457,9 +4793,21 @@ async function speakCurrentSongToUser() {
         contact = selectedMessageContact();
     }
     if (!contact) {
-        throw new Error('请先读取并选择一个网易云私信联系人');
+        throw new Error('请先在私信列表中点击选择要接收私信的网易云联系人');
     }
     const targetContactId = String(contact.id);
+    const targetContactName = String(contact.name || targetContactId);
+    if (
+        state.preferredMessageUserId
+        && targetContactId !== String(state.preferredMessageUserId)
+    ) {
+        const confirmed = typeof window?.confirm === 'function' && window.confirm(
+            `当前选中的私信接收人是「${targetContactName}」(ID: ${targetContactId})，并非配置中的默认接收人 (ID: ${state.preferredMessageUserId})。\n确定要将听歌私信发送给「${targetContactName}」吗？`,
+        );
+        if (!confirmed) {
+            throw new Error(`当前选中联系人「${targetContactName}」与配置接收人不一致，已取消发送`);
+        }
+    }
     const historySnapshot = state.messageHistoryContactId === targetContactId
         ? state.messageHistory.slice(-8)
         : [];
@@ -4473,11 +4821,11 @@ async function speakCurrentSongToUser() {
                 '本次私信生成未启用歌词参考。不要引用或编造歌词。',
             ].filter(Boolean).join('\n'),
         };
-    const userSpeaker = activeUserName();
+    const contactSpeaker = targetContactName || activeUserName();
     const charSpeaker = activeCharacterName();
     const recentConversation = historySnapshot
         .map(message => {
-            const speaker = message.sender === 'contact' ? userSpeaker : charSpeaker;
+            const speaker = message.sender === 'contact' ? contactSpeaker : charSpeaker;
             return `${speaker}：${truncateGeneratedText(message.text, 180).replace(/\n+/g, ' ')}`;
         })
         .join('\n');
@@ -4493,26 +4841,31 @@ async function speakCurrentSongToUser() {
         responseLength: 160,
         task: 'private',
     });
-    assertSameAccount(startEpoch, startAccountId);
+    assertSameAccount(startEpoch, startAccountId, startAccountUid);
     if (String(state.selectedMessageContactId) !== targetContactId) {
         throw new Error('生成期间私信联系人已切换，已取消自动发送以避免发错对象');
     }
-    const content = truncateGeneratedText(reply, SPEAK_SONG_CHAR_LIMIT)
-        .replace(/^[“”"'「」]+|[“”"'「」]+$/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-    if (!content) {
+    const extracted = extractGeneratedSingleText(reply);
+    const content = extracted
+        ? truncateGeneratedText(extracted, SPEAK_SONG_CHAR_LIMIT)
+            .replace(/^[“”"'「」]+|[“”"'「」]+$/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+        : '';
+    if (!content || looksLikeRawJsonArtifact(content)) {
         throw new Error(`${activeCharacterName()} 没有生成可发送的听歌短句`);
     }
     state.generatedTogetherReplies = [{ text: content, status: 'pending' }];
     state.generatedTogetherReplyContactId = targetContactId;
+    state.generatedTogetherReplyAccountId = String(state.activeAccountId || '');
+    state.generatedTogetherReplyAccountUid = String(state.activeAccountUid || '');
     renderTogetherReplyLog();
     try {
         await sendCharacterPrivateMessage(content, targetContactId);
         state.generatedTogetherReplies[0].status = 'sent';
         renderTogetherReplyLog();
-        setText('nmcnativeCharComment', `${activeCharacterName()} 已私信：${content}`);
-        setMessage(`${activeCharacterName()} 已将听歌短句私信给 ${activeUserName()}。`, 'success');
+        setText('nmcnativeCharComment', `${activeCharacterName()} 已私信「${targetContactName}」：${content}`);
+        setMessage(`${activeCharacterName()} 已将听歌短句私信给「${targetContactName}」(ID: ${targetContactId})。`, 'success');
         setConnectionState(`${activeCharacterName()} 已私信听歌短句`, 'success');
         return content;
     } catch (error) {
@@ -4530,7 +4883,7 @@ async function resendGeneratedTogetherMessage() {
     const messages = state.generatedTogetherReplies
         .map(reply => typeof reply === 'string' ? reply : reply.text)
         .map(sanitizeGeneratedText)
-        .filter(Boolean);
+        .filter(text => text && !looksLikeRawJsonArtifact(text));
     if (!messages.length) {
         throw new Error('当前没有可重发的生成内容');
     }
@@ -4542,13 +4895,11 @@ async function resendGeneratedTogetherMessage() {
     if (!contact) {
         throw new Error('请先选择要发送到的网易云私信联系人');
     }
-    if (
-        state.generatedTogetherReplyContactId
-        && String(contact.id) !== state.generatedTogetherReplyContactId
-    ) {
-        throw new Error('最近生成的内容属于其他联系人，请重新生成后再发送');
+    if (!canResendGeneratedReply(String(contact.id))) {
+        throw new Error('最近生成的内容属于其他账号或联系人，已禁止重发，请重新生成后再发送');
     }
     const characterName = activeCharacterName();
+    const targetContactName = String(contact.name || contact.id);
     const content = truncateGeneratedText(messages.join('\n\n'), 500);
     setConnectionState(`${characterName} 正在手动重发私信...`, 'loading');
     try {
@@ -4561,9 +4912,9 @@ async function resendGeneratedTogetherMessage() {
             }
         });
         renderTogetherReplyLog();
-        setText('nmcnativeCharComment', `${characterName} 已重发：${content}`);
+        setText('nmcnativeCharComment', `${characterName} 已重发给「${targetContactName}」：${content}`);
         setMessage(
-            `${characterName} 已手动重发${messages.length > 1 ? ` ${messages.length} 段合并内容` : '生成内容'}。`,
+            `${characterName} 已手动向「${targetContactName}」重发${messages.length > 1 ? ` ${messages.length} 段合并内容` : '生成内容'}。`,
             'success',
         );
         setConnectionState(`${characterName} 已手动重发私信`, 'success');
@@ -4696,12 +5047,18 @@ function renderRoomPlaylistChoices() {
 }
 
 async function refreshRoomPlaylist() {
-    const data = await api('/together/room-playlist');
+    const mode = currentTogetherMode();
+    const data = await api(`/together/room-playlist?mode=${encodeURIComponent(mode)}`);
     renderRoomPlaylist(data);
     return data;
 }
 
 function selectedPlayerSong() {
+    // Always prioritize the song actively loaded in the player so switching tracks via
+    // Next / Previous / auto-advance keeps comments and "Add current song to room" synced.
+    if (state.playerSong?.id) {
+        return state.playerSong;
+    }
     if (state.playerSelectionSource === 'playlist') {
         const playlistTrackId = element('nmcnativePlayerPlaylistTrack')?.value;
         const playlistSong = state.playerPlaylistTracks.find(
@@ -4722,11 +5079,16 @@ function selectedPlayerSong() {
 async function addSelectedPlayerSongToRoom() {
     const song = selectedPlayerSong();
     if (!song?.id) {
-        throw new Error('请先搜索并选择歌曲');
+        throw new Error('请先搜索、选择或播放歌曲');
     }
     const data = await api('/together/room-playlist/add', {
         method: 'POST',
-        body: { songId: String(song.id) },
+        body: {
+            songId: String(song.id),
+            mode: currentTogetherMode(),
+            accountId: state.activeAccountId || undefined,
+            expectedAccountUid: state.activeAccountUid || undefined,
+        },
     });
     renderRoomPlaylist(data);
     setMessage(`已将《${song.name || song.songName}》添加到一起听房间歌单。`, 'success');
@@ -4739,7 +5101,12 @@ async function playSelectedRoomSong() {
     }
     await api('/together/room-playlist/play', {
         method: 'POST',
-        body: { songId },
+        body: {
+            songId,
+            mode: currentTogetherMode(),
+            accountId: state.activeAccountId || undefined,
+            expectedAccountUid: state.activeAccountUid || undefined,
+        },
     });
     await refreshRoomPlaylist();
     setMessage('已向一起听房间发送切歌指令。', 'success');
@@ -4748,7 +5115,12 @@ async function playSelectedRoomSong() {
 async function controlTogetherRoom(command) {
     await api('/together/control', {
         method: 'POST',
-        body: { command },
+        body: {
+            command,
+            mode: currentTogetherMode(),
+            accountId: state.activeAccountId || undefined,
+            expectedAccountUid: state.activeAccountUid || undefined,
+        },
     });
     await refreshRoomPlaylist();
     setMessage(`已发送一起听控制指令：${command}`, 'success');
@@ -4794,31 +5166,50 @@ async function loadSongComments() {
     setMessage('歌曲评论已刷新。', 'success');
 }
 
-async function postSongComment(songId, content) {
-    const commentKey = commentSessionKey(songId);
+async function postSongComment(songId, content, songMeta = null) {
+    const targetSongId = String(songId || '').trim();
+    if (!/^\d{1,20}$/.test(targetSongId)) {
+        throw new Error('缺少有效的歌曲 ID');
+    }
+    const commentKey = commentSessionKey(targetSongId);
     if (state.commentedSongIds.has(commentKey)) {
         throw new Error('本会话已经评论过这首歌，请选择另一首歌曲');
     }
     if (state.commentingSongIds.has(commentKey)) {
         throw new Error('这首歌正在发布评论，请稍候');
     }
-    const normalizedContent = truncateGeneratedText(content, SONG_COMMENT_CHAR_LIMIT, {
-        sentenceOverflow: SONG_COMMENT_SENTENCE_OVERFLOW,
-        clauseFallback: true,
-    })
-        .replace(/\s+/g, ' ')
-        .trim();
-    if (!normalizedContent) {
-        throw new Error('评论内容不能为空');
+    const extracted = extractGeneratedSingleText(content);
+    const normalizedContent = extracted
+        ? truncateGeneratedText(extracted, SONG_COMMENT_CHAR_LIMIT, {
+            sentenceOverflow: SONG_COMMENT_SENTENCE_OVERFLOW,
+            clauseFallback: true,
+        })
+            .replace(/\s+/g, ' ')
+            .trim()
+        : '';
+    if (!normalizedContent || looksLikeRawJsonArtifact(normalizedContent)) {
+        throw new Error('评论内容不能为空或格式异常');
     }
     state.commentingSongIds.add(commentKey);
     try {
-        await api(`/song-comments/${encodeURIComponent(songId)}`, {
+        await api(`/song-comments/${encodeURIComponent(targetSongId)}`, {
             method: 'POST',
-            body: { content: normalizedContent },
+            body: {
+                content: normalizedContent,
+                expectedSongId: targetSongId,
+                accountId: state.activeAccountId || undefined,
+                expectedAccountUid: state.activeAccountUid || undefined,
+            },
         });
         state.commentedSongIds.add(commentKey);
-        await loadSongComments().catch(() => {});
+        state.commentedSongsMeta.set(commentKey, {
+            id: targetSongId,
+            name: String(songMeta?.name || songMeta?.songName || ''),
+            artist: String(songMeta?.artist || ''),
+        });
+        if (String(currentCommentSongId()) === targetSongId) {
+            await loadSongComments().catch(() => {});
+        }
         return normalizedContent;
     } finally {
         state.commentingSongIds.delete(commentKey);
@@ -4827,6 +5218,22 @@ async function postSongComment(songId, content) {
 
 function commentSessionKey(songId) {
     return `${state.activeAccountId || 'account'}:${String(songId || '')}`;
+}
+
+function commentedTracksForActiveAccount() {
+    const prefix = `${state.activeAccountId || 'account'}:`;
+    const tracks = [];
+    for (const key of state.commentedSongIds) {
+        if (!key.startsWith(prefix)) {
+            continue;
+        }
+        const songId = key.slice(prefix.length);
+        const meta = state.commentedSongsMeta.get(key);
+        if (songId) {
+            tracks.push(meta || { id: songId });
+        }
+    }
+    return tracks;
 }
 
 function assertSongCommentAvailable(songId) {
@@ -4842,26 +5249,28 @@ function assertSongCommentAvailable(songId) {
 async function characterCommentOnSong() {
     const startEpoch = state.accountEpoch;
     const startAccountId = state.activeAccountId;
-    const songId = currentCommentSongId();
-    if (!songId) {
+    const startAccountUid = state.activeAccountUid;
+    const song = selectedPlayerSong();
+    const songId = String(song?.id || '');
+    if (!songId || !song) {
         throw new Error('请先搜索、选择或播放歌曲');
     }
-    const song = state.playerSong?.id === songId
-        ? state.playerSong
-        : selectedPlayerSong();
-    if (!song) {
-        throw new Error('缺少歌曲信息');
-    }
+    const targetSongSnapshot = {
+        id: songId,
+        name: song.name || song.songName || '',
+        artist: song.artist || '',
+        album: song.album || '',
+    };
     assertSongCommentAvailable(songId);
-    const songDetails = await songContextForGeneration(song, { maxLyricChars: 6000 });
+    const songDetails = await songContextForGeneration(targetSongSnapshot, { maxLyricChars: 6000 });
     const generated = await quiet(
         renderPrompt('songComment', { songContext: songDetails.text, limit: SONG_COMMENT_CHAR_LIMIT }),
         { candidateGuard: false, responseLength: 220, task: 'comment' },
     );
-    assertSameAccount(startEpoch, startAccountId);
-    const content = await postSongComment(songId, generated);
+    assertSameAccount(startEpoch, startAccountId, startAccountUid);
+    const content = await postSongComment(songId, generated, targetSongSnapshot);
     setText('nmcnativeGeneratedComment', content);
-    setMessage(`${activeCharacterName()} 评论已发布：${content}`, 'success');
+    setMessage(`${activeCharacterName()} 已为《${targetSongSnapshot.name || songId}》发布评论：${content}`, 'success');
     return content;
 }
 
@@ -4886,18 +5295,31 @@ async function resolveSongForTool({ query = '', songId = '', limit = 5 } = {}) {
 async function toolPlaySong(args = {}) {
     const song = await resolveSongForTool(args);
     state.playerSelectionSource = 'search';
-    await loadPlayerSong(song, {
+    const playback = await loadPlayerSong(song, {
         autoplay: true,
         queue: [song],
     });
-    return { ok: true, song };
+    if (!playback?.ok) {
+        return {
+            ok: false,
+            autoplayBlocked: Boolean(playback?.autoplayBlocked),
+            error: playback?.error || '音频播放失败或被浏览器阻止自动播放',
+            song: playback?.song || song,
+        };
+    }
+    return { ok: true, song: playback.song || song };
 }
 
 async function toolAddSongToRoom(args = {}) {
     const song = await resolveSongForTool(args);
     await api('/together/room-playlist/add', {
         method: 'POST',
-        body: { songId: String(song.id) },
+        body: {
+            songId: String(song.id),
+            mode: currentTogetherMode(),
+            accountId: state.activeAccountId || undefined,
+            expectedAccountUid: state.activeAccountUid || undefined,
+        },
     });
     await refreshRoomPlaylist().catch(() => {});
     return { ok: true, song };
@@ -4906,25 +5328,32 @@ async function toolAddSongToRoom(args = {}) {
 async function toolCommentSong(args = {}) {
     const startEpoch = state.accountEpoch;
     const startAccountId = state.activeAccountId;
+    const startAccountUid = state.activeAccountUid;
     const song = args.songId
         ? await resolveSongForTool({ songId: args.songId })
         : selectedPlayerSong();
     if (!song?.id) {
         throw new Error('当前没有可用于评论的歌曲');
     }
-    assertSongCommentAvailable(song.id);
+    const targetSongSnapshot = {
+        id: String(song.id),
+        name: song.name || song.songName || '',
+        artist: song.artist || '',
+        album: song.album || '',
+    };
+    assertSongCommentAvailable(targetSongSnapshot.id);
     let content = String(args.content || '').trim();
     if (!content) {
-        const songDetails = await songContextForGeneration(song, { maxLyricChars: 6000 });
+        const songDetails = await songContextForGeneration(targetSongSnapshot, { maxLyricChars: 6000 });
         content = await quiet(
             renderPrompt('songComment', { songContext: songDetails.text, limit: SONG_COMMENT_CHAR_LIMIT }),
             { candidateGuard: false, responseLength: 220, task: 'comment' },
         );
     }
-    assertSameAccount(startEpoch, startAccountId);
-    const posted = await postSongComment(song.id, content);
+    assertSameAccount(startEpoch, startAccountId, startAccountUid);
+    const posted = await postSongComment(targetSongSnapshot.id, content, targetSongSnapshot);
     setText('nmcnativeGeneratedComment', posted);
-    return { ok: true, songId: String(song.id), content: posted };
+    return { ok: true, songId: targetSongSnapshot.id, content: posted };
 }
 
 async function toolGetMusicState() {
@@ -5058,7 +5487,12 @@ function syncConversationTools() {
             ok: true,
             ...(await api('/together/control', {
                 method: 'POST',
-                body: { command: args.action },
+                body: {
+                    command: args.action,
+                    mode: currentTogetherMode(),
+                    accountId: state.activeAccountId || undefined,
+                    expectedAccountUid: state.activeAccountUid || undefined,
+                },
             })),
         }),
         shouldRegister,
@@ -5376,6 +5810,80 @@ async function characterWorldbookContext() {
     return value;
 }
 
+function secondaryAiCharacterContext() {
+    const context = getContext() || {};
+    const character = context.characters?.[context.characterId] || null;
+    const charName = activeCharacterName();
+    const userName = activeUserName();
+    const normalizeBlock = (value, maxChars = 4000) => {
+        const raw = String(value || '').replace(/\r\n?/g, '\n').replace(/\u0000/g, '').trim();
+        if (!raw) {
+            return '';
+        }
+        return substituteParams(escapePromptVariable(raw)).trim().slice(0, maxChars);
+    };
+
+    const personaLines = [];
+    if (charName && charName !== 'char') {
+        personaLines.push(`角色名：${escapePromptVariable(charName)}`);
+    }
+    if (userName && userName !== 'user') {
+        personaLines.push(`用户名：${escapePromptVariable(userName)}`);
+    }
+    const description = normalizeBlock(character?.description || character?.data?.description, 6000);
+    if (description) {
+        personaLines.push(`【角色描述】\n${description}`);
+    }
+    const personality = normalizeBlock(character?.personality || character?.data?.personality, 2500);
+    if (personality) {
+        personaLines.push(`【角色性格】\n${personality}`);
+    }
+    const scenario = normalizeBlock(character?.scenario || character?.data?.scenario, 2000);
+    if (scenario) {
+        personaLines.push(`【背景情境】\n${scenario}`);
+    }
+    const mesExample = normalizeBlock(character?.mes_example || character?.data?.mes_example, 2000);
+    if (mesExample) {
+        personaLines.push(`【对话示例（仅作语气参考）】\n${mesExample}`);
+    }
+    const userPersona = normalizeBlock(
+        context.powerUserSettings?.persona_description || context.persona,
+        1500,
+    );
+    if (userPersona) {
+        personaLines.push(`【用户设定】\n${userPersona}`);
+    }
+
+    const recentMessages = Array.isArray(context.chat)
+        ? context.chat
+            .filter(entry => entry && !entry.is_system && typeof entry.mes === 'string' && entry.mes.trim())
+            .slice(-12)
+            .map(entry => {
+                const speaker = entry.is_user
+                    ? userName
+                    : String(entry.name || charName || '角色').trim();
+                const cleaned = truncateGeneratedText(entry.mes, 320).replace(/\n+/g, ' ');
+                return cleaned
+                    ? `${escapePromptVariable(speaker)}：${escapePromptVariable(cleaned)}`
+                    : '';
+            })
+            .filter(Boolean)
+        : [];
+
+    const blocks = [];
+    if (personaLines.length) {
+        blocks.push(['<角色卡人设资料>', ...personaLines, '</角色卡人设资料>'].join('\n'));
+    }
+    if (recentMessages.length) {
+        blocks.push([
+            '<最近酒馆聊天记录（仅作当前相处氛围与上下文参考，不要续写小说正文）>',
+            ...recentMessages,
+            '</最近酒馆聊天记录>',
+        ].join('\n'));
+    }
+    return blocks.join('\n\n');
+}
+
 async function quiet(prompt, {
     candidateGuard = true,
     includeWorldbook = true,
@@ -5386,7 +5894,6 @@ async function quiet(prompt, {
     if (typeof generateQuietPrompt !== 'function') {
         throw new Error('当前 SillyTavern 不支持后台静默生成');
     }
-    const context = getContext();
     const worldbook = includeWorldbook
         ? await characterWorldbookContext().catch(() => '')
         : '';
@@ -5406,11 +5913,15 @@ async function quiet(prompt, {
     }
     if (secondaryAiModuleEnabled(task)) {
         try {
+            const cardAndChatContext = secondaryAiCharacterContext();
+            const secondaryPrompt = cardAndChatContext
+                ? `${cardAndChatContext}\n\n${prepared}`
+                : prepared;
             const result = await api('/secondary-ai/generate', {
                 method: 'POST',
                 body: {
                     task,
-                    prompt: prepared,
+                    prompt: secondaryPrompt,
                     maxOutputTokens: Number(responseLength) || state.secondaryAiConfig.maxOutputTokens,
                 },
             });
@@ -5607,7 +6118,8 @@ async function loadCurrentPlaylistTracksForSelection() {
 }
 
 async function chooseSongs(candidates, { existingPlaylistTracks = [] } = {}) {
-    const availableCandidates = filterNewSongCandidates(candidates, existingPlaylistTracks);
+    const excludedTracks = [...existingPlaylistTracks, ...commentedTracksForActiveAccount()];
+    const availableCandidates = filterNewSongCandidates(candidates, excludedTracks);
     if (availableCandidates.length === 0) {
         return [];
     }
@@ -5621,7 +6133,7 @@ async function chooseSongs(candidates, { existingPlaylistTracks = [] } = {}) {
             lyrics,
         };
     }));
-    const existingSongs = existingSongsPrompt(existingPlaylistTracks);
+    const existingSongs = existingSongsPrompt(excludedTracks);
     const reply = await quiet(renderPrompt('chooseSongs', { candidates: JSON.stringify(compact), existingSongs }), {
         task: 'playlist',
         structured: true,
@@ -5682,13 +6194,14 @@ async function buildSelection({ existingPlaylistTracks = [] } = {}) {
     const plan = await generatePersonaPlan({ withName: false });
     setConnectionState('正在搜索候选歌曲...', 'loading');
     const candidates = await searchCandidates(plan.keywords);
-    const availableCandidates = filterNewSongCandidates(candidates, existingPlaylistTracks);
+    const excludedTracks = [...existingPlaylistTracks, ...commentedTracksForActiveAccount()];
+    const availableCandidates = filterNewSongCandidates(candidates, excludedTracks);
     const skippedExisting = candidates.length - availableCandidates.length;
     if (availableCandidates.length === 0) {
         return { plan, candidates, availableCandidates, selected: [], skippedExisting };
     }
     setConnectionState('正在筛选候选歌曲...', 'loading');
-    const selectedIds = await chooseSongs(availableCandidates, { existingPlaylistTracks });
+    const selectedIds = await chooseSongs(availableCandidates, { existingPlaylistTracks: excludedTracks });
     const candidateMap = new Map(availableCandidates.map(song => [String(song.id), song]));
     const selected = selectedIds.map(item => ({
         ...item,
@@ -5701,25 +6214,27 @@ async function buildSelection({ existingPlaylistTracks = [] } = {}) {
 async function runCreateFlow() {
     const startEpoch = state.accountEpoch;
     const startAccountId = state.activeAccountId;
+    const startAccountUid = state.activeAccountUid;
     const plan = await generatePersonaPlan({ withName: true });
     if (!plan.playlistName) {
         plan.playlistName = `${activeCharacterName()}的歌单`;
     }
-    assertSameAccount(startEpoch, startAccountId);
+    assertSameAccount(startEpoch, startAccountId, startAccountUid);
     setConnectionState('正在搜索候选歌曲...', 'loading');
     const candidates = await searchCandidates(plan.keywords);
-    if (candidates.length === 0) {
-        setMessage(`没有找到符合 ${activeCharacterName()} 设定的歌曲，未创建歌单。`, 'info');
+    const uncommentedCandidates = filterNewSongCandidates(candidates, commentedTracksForActiveAccount());
+    if (uncommentedCandidates.length === 0) {
+        setMessage(`没有找到符合 ${activeCharacterName()} 设定的未评论新歌曲，未创建歌单。`, 'info');
         return;
     }
     setConnectionState('正在筛选候选歌曲...', 'loading');
-    const selected = await chooseSongs(candidates);
+    const selected = await chooseSongs(uncommentedCandidates);
     if (selected.length === 0) {
         setMessage(`没有找到符合 ${activeCharacterName()} 设定的歌曲，未创建歌单。`, 'info');
         return;
     }
 
-    assertSameAccount(startEpoch, startAccountId);
+    assertSameAccount(startEpoch, startAccountId, startAccountUid);
     setConnectionState('正在创建歌单并添加歌曲...', 'loading');
     const created = await api('/create-playlist-with-tracks', {
         method: 'POST',
@@ -5727,9 +6242,11 @@ async function runCreateFlow() {
             name: plan.playlistName,
             privacy: false,
             track_ids: selected.map(item => item.id),
+            accountId: startAccountId || undefined,
+            expectedAccountUid: startAccountUid || undefined,
         },
     });
-    const songMap = new Map(candidates.map(song => [String(song.id), song.name]));
+    const songMap = new Map(uncommentedCandidates.map(song => [String(song.id), song.name]));
     const enriched = selected.map(item => ({ ...item, name: songMap.get(item.id) || item.id }));
     state.currentPlaylist = { id: created.playlist_id, name: created.name };
     renderCurrentPlaylist(state.currentPlaylist);
@@ -5766,12 +6283,17 @@ function upsertPlaylistLocally(playlist, trackCount) {
     state.playlists = replace(state.playlists);
     state.playerPlaylists = replace(state.playerPlaylists);
 
-    const targetSelect = element('nmcnativeTargetPlaylist');
-    if (targetSelect) {
-        if (![...targetSelect.options].some(optionNode => optionNode.value === playlistId)) {
-            targetSelect.append(option(playlistId, `${item.name}（${item.trackCount} 首）`));
+    for (const selectId of ['nmcnativeTargetPlaylist', 'nmcnativePlayerPlaylist']) {
+        const selectNode = element(selectId);
+        if (!selectNode) {
+            continue;
         }
-        targetSelect.value = playlistId;
+        if (![...selectNode.options].some(optionNode => optionNode.value === playlistId)) {
+            selectNode.append(option(playlistId, `${item.name}（${item.trackCount} 首）`));
+        }
+        if (selectId === 'nmcnativeTargetPlaylist' || !selectNode.value) {
+            selectNode.value = playlistId;
+        }
     }
     renderTargetPlaylistChoices();
     renderPlayerPlaylistChoices();
@@ -5781,9 +6303,11 @@ function upsertPlaylistLocally(playlist, trackCount) {
 async function runAddToCurrentFlow() {
     const startEpoch = state.accountEpoch;
     const startAccountId = state.activeAccountId;
+    const startAccountUid = state.activeAccountUid;
     if (!state.currentPlaylist?.id) {
         throw new Error('当前没有歌单，请先点击「新建歌单」');
     }
+    const targetPlaylistId = String(state.currentPlaylist.id);
     const targetPlaylistName = state.currentPlaylist.name;
     setConnectionState('正在读取目标歌单现有歌曲...', 'loading');
     const existingPlaylistTracks = await loadCurrentPlaylistTracksForSelection();
@@ -5795,10 +6319,19 @@ async function runAddToCurrentFlow() {
         );
         return;
     }
-    assertSameAccount(startEpoch, startAccountId);
+    assertSameAccount(startEpoch, startAccountId, startAccountUid);
+    if (String(state.currentPlaylist?.id || '') !== targetPlaylistId) {
+        throw new Error('选歌期间目标歌单已切换，已取消写入以避免加错歌单');
+    }
     const added = await api('/add-tracks', {
         method: 'POST',
-        body: { track_ids: selected.map(item => item.id) },
+        body: {
+            playlist_id: targetPlaylistId,
+            expected_playlist_id: targetPlaylistId,
+            track_ids: selected.map(item => item.id),
+            accountId: startAccountId || undefined,
+            expectedAccountUid: startAccountUid || undefined,
+        },
     });
     renderOperationResult({
         title: '已添加歌曲到当前歌单',
@@ -5820,11 +6353,13 @@ async function switchAccount() {
     }
     state.accountEpoch += 1;
     await api('/switch-account', { method: 'POST', body: { accountId } });
+    state.activeAccountId = accountId;
+    state.activeAccountUid = '';
     closeQrPanel();
     stopTogetherPolling();
     resetTogetherPanel();
     resetTogetherMessageState();
-    const status = await refreshStatus({ silent: true });
+    const status = await refreshStatus({ silent: true, accountId });
     const tasks = [refreshCurrentPlaylist()];
     if (status.loggedIn) {
         tasks.push(refreshPlaylists());
@@ -9672,13 +10207,20 @@ function bindEvents() {
         });
     });
     element('nmcnativeTogetherMode').addEventListener('change', event => {
-        extension_settings[EXTENSION_KEY].togetherCreationMode = event.target.value;
+        const nextMode = event.target.value === 'native' ? 'native' : 'local';
+        extension_settings[EXTENSION_KEY].togetherCreationMode = nextMode;
         saveSettingsDebounced();
         void withBusy(
-            '正在检查一起听服务...',
-            () => refreshNativeServiceState({ start: event.target.value === 'native' }),
+            '正在切换一起听模式...',
+            async () => {
+                if (nextMode === 'local') {
+                    await api('/together/native/stop', { method: 'POST', body: {} }).catch(() => {});
+                }
+                await refreshNativeServiceState({ start: nextMode === 'native' });
+                await refreshTogetherState().catch(() => {});
+            },
         ).then(() => {
-            if (event.target.value === 'native') {
+            if (nextMode === 'native') {
                 startTogetherPolling();
             } else if (!state.inTogetherRoom) {
                 stopTogetherPolling();
@@ -9700,7 +10242,9 @@ function bindEvents() {
             return;
         }
         const chosen = select.value;
-        button.disabled = !chosen || chosen === state.activeAccountId || state.accounts.length <= 1;
+        if (button) {
+            button.disabled = !chosen || state.accounts.length <= 1;
+        }
         if (chosen && chosen !== state.activeAccountId) {
             void withBusy('正在切换账号...', switchAccount).then(() => {
                 if (select.value !== state.activeAccountId) {
@@ -9714,12 +10258,48 @@ function bindEvents() {
     element('nmcnativeDeleteAccount').addEventListener('click', () => {
         void withBusy('正在删除账号...', async () => {
             const accountId = element('nmcnativeAccountSelect').value;
-            if (!confirm(`确定删除账号 ${accountName(accountId)}？`)) {
+            if (!accountId) {
+                throw new Error('请先选择要删除的账号');
+            }
+            if (state.accounts.length <= 1) {
+                throw new Error('不能删除唯一账号');
+            }
+            const label = accountName(accountId);
+            if (!confirm(`确定删除账号 ${label}？`)) {
                 return;
             }
-            await api('/remove-account', { method: 'POST', body: { accountId } });
-            await refreshStatus({ silent: true });
-            setMessage('账号已删除。', 'success');
+            const deletingActive = accountId === state.activeAccountId;
+            if (deletingActive) {
+                state.accountEpoch += 1;
+            }
+            const removed = await api('/remove-account', { method: 'POST', body: { accountId } });
+            clearCommentedSongsForAccount(accountId);
+            if (deletingActive) {
+                state.activeAccountId = String(removed?.activeAccountId || '');
+                state.activeAccountUid = '';
+                closeQrPanel();
+                stopTogetherPolling();
+                resetTogetherPanel();
+                resetTogetherMessageState();
+                resetPlaylistControls();
+            }
+            const status = await refreshStatus({ silent: true, accountId: state.activeAccountId || undefined });
+            if (deletingActive) {
+                const tasks = [refreshCurrentPlaylist()];
+                if (status.loggedIn) {
+                    tasks.push(refreshPlaylists(), refreshPlayerPlaylists());
+                }
+                if (status.togetherEnabled) {
+                    tasks.push(refreshTogetherState(), refreshTogetherMessageContacts());
+                }
+                await Promise.allSettled(tasks);
+            }
+            setMessage(
+                deletingActive
+                    ? `账号 ${label} 已删除，已自动切换到 ${accountName(state.activeAccountId)}。`
+                    : `账号 ${label} 已删除。`,
+                'success',
+            );
         });
     });
     element('nmcnativeRenameAccount').addEventListener('click', () => {
@@ -9730,7 +10310,7 @@ function bindEvents() {
                 return;
             }
             await api('/rename-account', { method: 'POST', body: { accountId, label } });
-            await refreshStatus({ silent: true });
+            await refreshStatus({ silent: true, accountId: state.activeAccountId || undefined });
             setMessage('账号标签已更新。', 'success');
         });
     });
@@ -9744,10 +10324,23 @@ function bindEvents() {
             if (!label) {
                 throw new Error('账号标签不能为空');
             }
-            await api('/add-account', { method: 'POST', body: { accountId, label } });
-            await refreshStatus({ silent: true });
-            element('nmcnativeAccountSelect').value = accountId;
-            setMessage(`账号 ${label} 已添加，请扫码登录。`, 'success');
+            state.accountEpoch += 1;
+            await api('/add-account', { method: 'POST', body: { accountId, label, activate: true } });
+            state.activeAccountId = accountId;
+            state.activeAccountUid = '';
+            closeQrPanel();
+            stopTogetherPolling();
+            resetTogetherPanel();
+            resetTogetherMessageState();
+            resetPlaylistControls();
+            renderCurrentPlaylist(null);
+            await refreshStatus({ silent: true, accountId });
+            const select = element('nmcnativeAccountSelect');
+            if (select) {
+                select.value = accountId;
+            }
+            renderAccounts();
+            setMessage(`已添加并切换到账号「${label}」，请点击扫码登录。`, 'success');
         });
     });
     element('nmcnativeCheckStatus').addEventListener('click', () => {
@@ -10103,12 +10696,27 @@ function bindEvents() {
     });
     element('nmcnativeCreateRoom').addEventListener('click', () => {
         void withBusy('正在创建房间...', async () => {
-            const mode = element('nmcnativeTogetherMode').value;
+            const mode = currentTogetherMode();
             const result = mode === 'native'
-                ? await api('/together/native/create', { method: 'POST', body: {} })
-                : await api('/together/create', { method: 'POST', body: {} });
+                ? await api('/together/native/create', {
+                    method: 'POST',
+                    body: {
+                        accountId: state.activeAccountId || undefined,
+                        expectedAccountUid: state.activeAccountUid || undefined,
+                    },
+                })
+                : await api('/together/create', {
+                    method: 'POST',
+                    body: {
+                        accountId: state.activeAccountId || undefined,
+                        expectedAccountUid: state.activeAccountUid || undefined,
+                    },
+                });
             showInvite(result.roomId, result.inviteUrl);
-            if (mode !== 'native' && result.inviteUrl) {
+            const needFallbackInviteSheet = mode !== 'native'
+                || result.alreadyActive === true
+                || result.nativeInviteSent !== true;
+            if (needFallbackInviteSheet && result.inviteUrl) {
                 const inviteDetails = element('nmcnativeInviteDetails');
                 if (inviteDetails) {
                     inviteDetails.open = true;
@@ -10118,12 +10726,21 @@ function bindEvents() {
             if (result.roomId) {
                 await refreshRoomPlaylist().catch(() => {});
             }
-            setMessage(
-                mode === 'native'
-                    ? '已开启房间，邀请已发到你的网易云客户端/手机 App。'
-                    : '房间已开启！已在下方展开邀请链接，可一键复制或发到你私信。',
-                'success',
-            );
+            if (mode !== 'native') {
+                setMessage('房间已开启！已在下方展开邀请链接，可一键复制或发到你私信。', 'success');
+            } else if (result.alreadyActive === true) {
+                setMessage(
+                    '已复用当前正在进行的一起听房间（未重复发送原生邀请；如需邀请可复制下方链接或点「发至我的私信」）。',
+                    'info',
+                );
+            } else if (result.nativeInviteSent === true) {
+                setMessage('已开启房间，官方邀请已发到你的网易云客户端/手机 App。', 'success');
+            } else {
+                setMessage(
+                    '房间已开启，但官方邀请未能自动发送到手机；已在下方展开邀请链接，可一键复制或点「发至我的私信」加入。',
+                    'warning',
+                );
+            }
         });
     });
     element('nmcnativeToggleSongPolling').addEventListener('click', () => {
@@ -10140,10 +10757,14 @@ function bindEvents() {
     });
     element('nmcnativeLeaveRoom').addEventListener('click', () => {
         void withBusy('正在离开房间...', async () => {
-            if (element('nmcnativeTogetherMode').value === 'native') {
-                await api('/together/native/close', { method: 'POST', body: {} });
+            const roomBody = {
+                accountId: state.activeAccountId || undefined,
+                expectedAccountUid: state.activeAccountUid || undefined,
+            };
+            if (currentTogetherMode() === 'native') {
+                await api('/together/native/close', { method: 'POST', body: roomBody });
             } else {
-                await api('/together/leave', { method: 'POST', body: {} });
+                await api('/together/leave', { method: 'POST', body: roomBody });
             }
             resetTogetherPanel();
             setMessage('已离开一起听房间。', 'success');
