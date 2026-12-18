@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.0
+
+Major 2.0 milestone release consolidating the full UI overhaul, multi-entry floating experience, floating lyrics customizer, rewritten prompt engine, and end-to-end security & concurrency hardening:
+
+- **Ground-up UI & Multi-Entry Workspace**: Unified the Extensions drawer with native SillyTavern styling, introduced an optional draggable Apple Music frosted-glass floating window with Light / Dark mode, a mini floating player capsule, a Quick Reply bar button above `#send_form`, and an Extensions Magic Wand menu entry — docking and undocking without interrupting audio playback.
+- **Customizable Floating Lyrics (`悬浮歌词美化`)**: Added 6 one-click presets (`默认毛玻璃`, `纯净透明`, `绯红微光`, `冰青霓虹`, `映画字幕`, `水墨宣纸`), custom colors & hex inputs, `0%–100%` backdrop opacity and `0–32px` frosted blur, 7 CJK/Western font stacks + sanitized custom font family input, typography controls (`13–32px`, weight, alignment, max width), and text effects (`无特效 / 柔和阴影 / 清晰外描边 / 氛围霓虹发光`).
+- **Built-in Prompt System & Style Presets**: Rewrote all 10 built-in generation prompt templates and bundled 4 switchable style presets (`默认 · 均衡百搭`, `日常恋爱感 · 亲昵陪伴`, `冷淡简短风 · 克制少言`, `深夜电台感 · 细腻走心`).
+- **Security & Concurrency Hardening**: Locked account switching during in-flight AI generation, bound DM replies to the loaded contact token, escaped SillyTavern `{{…}}` macros in external NetEase content, enforced HTTPS + header-based cookies for public NetEase API hosts, and removed `--remote-allow-origins=*` from official client CDP launches.
+
 ## 1.16.0
 
 - Opened full floating lyrics appearance customization (`悬浮歌词美化`) with a live
