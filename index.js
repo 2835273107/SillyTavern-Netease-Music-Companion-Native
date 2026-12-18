@@ -859,6 +859,9 @@ function initializeSettings() {
             extension_settings[EXTENSION_KEY][posKey] = null;
         }
     }
+    extension_settings[EXTENSION_KEY].floatingLyricsStyle = normalizeFloatingLyricsStyle(
+        extension_settings[EXTENSION_KEY].floatingLyricsStyle,
+    );
     normalizePromptSettings();
 }
 
@@ -1066,6 +1069,8 @@ function applyUiTheme(theme, { persist = true } = {}) {
         extension_settings[EXTENSION_KEY].uiTheme = selected;
         saveSettingsDebounced();
     }
+    applyFloatingLyricsStyle();
+    renderFloatingLyricsStyleControls();
 }
 
 function activateTab(tab, { persist = true } = {}) {
@@ -2000,6 +2005,615 @@ function renderTogetherSong(song) {
     setText('nmcnativeTogetherSong', parts.join(' · '));
 }
 
+const DEFAULT_FLOATING_LYRICS_STYLE = Object.freeze({
+    preset: 'auto',
+    followThemeColors: true,
+    primaryColor: '#1d1d1f',
+    subColor: '#86868b',
+    bgColor: '#ffffff',
+    bgOpacity: 88,
+    backdropBlur: 26,
+    showBorder: true,
+    fontPreset: 'system',
+    customFont: '',
+    fontSize: 16,
+    fontWeight: '700',
+    textAlign: 'center',
+    textEffect: 'none',
+    maxWidth: 420,
+});
+
+const FLOATING_LYRICS_FONT_PRESETS = Object.freeze({
+    system: {
+        label: '系统默认无衬线',
+        stack: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, sans-serif',
+    },
+    rounded: {
+        label: '圆润幼圆 / 等线',
+        stack: '"SF Pro Rounded", "YouYuan", "幼圆", "DengXian", "等线", "Hiragino Maru Gothic ProN", "PingFang SC", "Microsoft YaHei", sans-serif',
+    },
+    song: {
+        label: '典雅宋体 / 明朝',
+        stack: '"Songti SC", "Noto Serif SC", "Source Han Serif SC", "STSong", "SimSun", "NSimSun", "宋体", serif',
+    },
+    kai: {
+        label: '温润楷体 / 手写',
+        stack: '"LXGW WenKai", "霞鹜文楷", "Kaiti SC", "STKaiti", "KaiTi", "楷体", serif',
+    },
+    fangsong: {
+        label: '清秀仿宋 / 古风',
+        stack: '"STFangsong", "FangSong", "仿宋", "Songti SC", "SimSun", serif',
+    },
+    serif: {
+        label: '映画西文衬线',
+        stack: 'Georgia, Baskerville, "Times New Roman", "Songti SC", "Noto Serif SC", "SimSun", serif',
+    },
+    mono: {
+        label: '等宽极客代码体',
+        stack: '"SF Mono", "JetBrains Mono", "Cascadia Mono", Consolas, "PingFang SC", "Microsoft YaHei", monospace',
+    },
+    custom: {
+        label: '自定义字体...',
+        stack: '',
+    },
+});
+
+const FLOATING_LYRICS_STYLE_PRESETS = Object.freeze([
+    {
+        id: 'auto',
+        label: '默认毛玻璃',
+        swatch: 'linear-gradient(135deg, #ffffff 0%, #2c2c34 100%)',
+        patch: {
+            followThemeColors: true,
+            primaryColor: '#1d1d1f',
+            subColor: '#86868b',
+            bgColor: '#ffffff',
+            bgOpacity: 88,
+            backdropBlur: 26,
+            showBorder: true,
+            textEffect: 'none',
+        },
+    },
+    {
+        id: 'pure',
+        label: '纯净透明',
+        swatch: 'linear-gradient(135deg, #ffffff 0%, #94a3b8 100%)',
+        patch: {
+            followThemeColors: false,
+            primaryColor: '#ffffff',
+            subColor: '#dce0ea',
+            bgColor: '#000000',
+            bgOpacity: 0,
+            backdropBlur: 0,
+            showBorder: false,
+            textEffect: 'stroke',
+        },
+    },
+    {
+        id: 'rose',
+        label: '绯红微光',
+        swatch: 'linear-gradient(135deg, #ff4d6d 0%, #261419 100%)',
+        patch: {
+            followThemeColors: false,
+            primaryColor: '#ff4d6d',
+            subColor: '#f2cad3',
+            bgColor: '#1f1418',
+            bgOpacity: 84,
+            backdropBlur: 26,
+            showBorder: true,
+            textEffect: 'glow',
+        },
+    },
+    {
+        id: 'neon',
+        label: '冰青霓虹',
+        swatch: 'linear-gradient(135deg, #67f0ff 0%, #141f38 100%)',
+        patch: {
+            followThemeColors: false,
+            primaryColor: '#67f0ff',
+            subColor: '#b9cdf2',
+            bgColor: '#111827',
+            bgOpacity: 82,
+            backdropBlur: 26,
+            showBorder: true,
+            textEffect: 'glow',
+        },
+    },
+    {
+        id: 'cinema',
+        label: '映画字幕',
+        swatch: 'linear-gradient(135deg, #ffd86b 0%, #3a3018 100%)',
+        patch: {
+            followThemeColors: false,
+            primaryColor: '#ffd86b',
+            subColor: '#f3efe2',
+            bgColor: '#000000',
+            bgOpacity: 0,
+            backdropBlur: 0,
+            showBorder: false,
+            textEffect: 'stroke',
+        },
+    },
+    {
+        id: 'ink',
+        label: '水墨宣纸',
+        swatch: 'linear-gradient(135deg, #f7f3e9 0%, #2b2925 100%)',
+        patch: {
+            followThemeColors: false,
+            primaryColor: '#23211e',
+            subColor: '#6e685f',
+            bgColor: '#f7f3e9',
+            bgOpacity: 92,
+            backdropBlur: 20,
+            showBorder: true,
+            textEffect: 'none',
+        },
+        recommendedFont: 'song',
+    },
+]);
+
+function normalizeHexColor(value, fallback = '#ffffff') {
+    const cleaned = String(value || '').trim().replace(/^#/, '');
+    if (/^[0-9a-fA-F]{3}$/.test(cleaned)) {
+        return `#${cleaned.split('').map(ch => ch + ch).join('').toLowerCase()}`;
+    }
+    if (/^[0-9a-fA-F]{6}$/.test(cleaned)) {
+        return `#${cleaned.toLowerCase()}`;
+    }
+    return fallback;
+}
+
+function hexToRgb(hex) {
+    const safe = normalizeHexColor(hex, '#ffffff').slice(1);
+    return {
+        r: Number.parseInt(safe.slice(0, 2), 16),
+        g: Number.parseInt(safe.slice(2, 4), 16),
+        b: Number.parseInt(safe.slice(4, 6), 16),
+    };
+}
+
+function sanitizeCustomFontFamily(value) {
+    const tokens = String(value || '')
+        .replace(/[\u0000-\u001f"'\\;{}<>]/g, '')
+        .split(',')
+        .map(part => part.trim().replace(/\s+/g, ' ').slice(0, 48))
+        .filter(Boolean)
+        .slice(0, 6);
+    return tokens.join(', ').slice(0, 120);
+}
+
+function resolveFloatingLyricsFontStack(style) {
+    const presetKey = Object.prototype.hasOwnProperty.call(FLOATING_LYRICS_FONT_PRESETS, style?.fontPreset)
+        ? style.fontPreset
+        : 'system';
+    if (presetKey === 'custom') {
+        const cleaned = sanitizeCustomFontFamily(style?.customFont);
+        if (cleaned) {
+            const generic = new Set(['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui']);
+            const formatted = cleaned
+                .split(',')
+                .map(item => item.trim())
+                .filter(Boolean)
+                .map(item => (generic.has(item.toLowerCase()) ? item.toLowerCase() : `"${item}"`))
+                .join(', ');
+            return `${formatted}, ${FLOATING_LYRICS_FONT_PRESETS.system.stack}`;
+        }
+    }
+    return FLOATING_LYRICS_FONT_PRESETS[presetKey]?.stack || FLOATING_LYRICS_FONT_PRESETS.system.stack;
+}
+
+function clampInt(value, min, max, fallback) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) {
+        return fallback;
+    }
+    return Math.min(max, Math.max(min, Math.round(num)));
+}
+
+function normalizeFloatingLyricsStyle(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const validPresetIds = new Set([...FLOATING_LYRICS_STYLE_PRESETS.map(item => item.id), 'custom']);
+    const preset = validPresetIds.has(src.preset) ? src.preset : DEFAULT_FLOATING_LYRICS_STYLE.preset;
+    const followThemeColors = typeof src.followThemeColors === 'boolean'
+        ? src.followThemeColors
+        : preset === 'auto';
+    const fontPreset = Object.prototype.hasOwnProperty.call(FLOATING_LYRICS_FONT_PRESETS, src.fontPreset)
+        ? src.fontPreset
+        : DEFAULT_FLOATING_LYRICS_STYLE.fontPreset;
+    const fontWeight = ['400', '500', '600', '700'].includes(String(src.fontWeight))
+        ? String(src.fontWeight)
+        : DEFAULT_FLOATING_LYRICS_STYLE.fontWeight;
+    const textAlign = ['left', 'center', 'right'].includes(src.textAlign)
+        ? src.textAlign
+        : DEFAULT_FLOATING_LYRICS_STYLE.textAlign;
+    const textEffect = ['none', 'shadow', 'stroke', 'glow'].includes(src.textEffect)
+        ? src.textEffect
+        : DEFAULT_FLOATING_LYRICS_STYLE.textEffect;
+    return {
+        preset,
+        followThemeColors,
+        primaryColor: normalizeHexColor(src.primaryColor, DEFAULT_FLOATING_LYRICS_STYLE.primaryColor),
+        subColor: normalizeHexColor(src.subColor, DEFAULT_FLOATING_LYRICS_STYLE.subColor),
+        bgColor: normalizeHexColor(src.bgColor, DEFAULT_FLOATING_LYRICS_STYLE.bgColor),
+        bgOpacity: clampInt(src.bgOpacity, 0, 100, DEFAULT_FLOATING_LYRICS_STYLE.bgOpacity),
+        backdropBlur: clampInt(src.backdropBlur, 0, 32, DEFAULT_FLOATING_LYRICS_STYLE.backdropBlur),
+        showBorder: typeof src.showBorder === 'boolean' ? src.showBorder : DEFAULT_FLOATING_LYRICS_STYLE.showBorder,
+        fontPreset,
+        customFont: sanitizeCustomFontFamily(src.customFont),
+        fontSize: clampInt(src.fontSize, 13, 32, DEFAULT_FLOATING_LYRICS_STYLE.fontSize),
+        fontWeight,
+        textAlign,
+        textEffect,
+        maxWidth: clampInt(src.maxWidth, 280, 760, DEFAULT_FLOATING_LYRICS_STYLE.maxWidth),
+    };
+}
+
+function effectiveFloatingLyricsColors(style, uiTheme = 'light') {
+    const isDark = uiTheme === 'dark';
+    if (style.followThemeColors) {
+        return {
+            primaryColor: isDark ? '#f5f5f7' : '#1d1d1f',
+            subColor: isDark ? '#98989f' : '#86868b',
+            bgColor: isDark ? '#1a1a1e' : '#ffffff',
+        };
+    }
+    return {
+        primaryColor: normalizeHexColor(style.primaryColor, '#1d1d1f'),
+        subColor: normalizeHexColor(style.subColor, '#86868b'),
+        bgColor: normalizeHexColor(style.bgColor, '#ffffff'),
+    };
+}
+
+function computeFloatingLyricsCssVars(rawStyle, uiTheme = 'light') {
+    const style = normalizeFloatingLyricsStyle(rawStyle);
+    const colors = effectiveFloatingLyricsColors(style, uiTheme);
+    const primaryRgb = hexToRgb(colors.primaryColor);
+    const bgRgb = hexToRgb(colors.bgColor);
+    const alpha = style.bgOpacity / 100;
+    const transparent = alpha <= 0.01;
+    const bgLum = (0.299 * bgRgb.r + 0.587 * bgRgb.g + 0.114 * bgRgb.b) / 255;
+    const primaryLum = (0.299 * primaryRgb.r + 0.587 * primaryRgb.g + 0.114 * primaryRgb.b) / 255;
+    const darkSurface = transparent ? primaryLum >= 0.45 : bgLum < 0.5;
+    const blurPx = transparent ? 0 : style.backdropBlur;
+
+    const bgCss = transparent
+        ? 'transparent'
+        : `rgba(${bgRgb.r}, ${bgRgb.g}, ${bgRgb.b}, ${Number(alpha.toFixed(3))})`;
+    const blurCss = blurPx > 0 ? `blur(${blurPx}px) saturate(180%)` : 'none';
+    const borderCss = transparent || !style.showBorder
+        ? 'transparent'
+        : bgLum < 0.5
+            ? `rgba(255, 255, 255, ${(0.12 * Math.min(1, alpha + 0.25)).toFixed(3)})`
+            : `rgba(15, 23, 42, ${(0.09 * Math.min(1, alpha + 0.25)).toFixed(3)})`;
+    const boxShadowCss = transparent || !style.showBorder
+        ? 'none'
+        : bgLum < 0.5
+            ? `0 20px 48px -10px rgba(0, 0, 0, ${(0.55 * Math.min(1, alpha + 0.15)).toFixed(2)}), 0 2px 10px rgba(0, 0, 0, ${(0.3 * Math.min(1, alpha + 0.15)).toFixed(2)})`
+            : `0 18px 44px -10px rgba(15, 23, 42, ${(0.18 * Math.min(1, alpha + 0.15)).toFixed(2)}), 0 2px 8px rgba(15, 23, 42, ${(0.06 * Math.min(1, alpha + 0.15)).toFixed(2)})`;
+
+    let textShadow = 'none';
+    let subShadow = 'none';
+    let textStroke = '0px transparent';
+    let subStroke = '0px transparent';
+    if (style.textEffect === 'shadow') {
+        textShadow = primaryLum < 0.35
+            ? '0 1px 2px rgba(255, 255, 255, .65), 0 2px 8px rgba(0, 0, 0, .18)'
+            : '0 1px 3px rgba(0, 0, 0, .68), 0 3px 12px rgba(0, 0, 0, .38)';
+        subShadow = textShadow;
+    } else if (style.textEffect === 'stroke') {
+        if (primaryLum < 0.38) {
+            textStroke = '2.4px rgba(255, 255, 255, .9)';
+            subStroke = '1.8px rgba(255, 255, 255, .84)';
+            textShadow = '0 2px 8px rgba(0, 0, 0, .22)';
+        } else {
+            textStroke = '2.6px rgba(15, 18, 26, .86)';
+            subStroke = '2px rgba(15, 18, 26, .8)';
+            textShadow = '0 2px 10px rgba(0, 0, 0, .46)';
+        }
+        subShadow = textShadow;
+    } else if (style.textEffect === 'glow') {
+        textShadow = `0 0 10px rgba(${primaryRgb.r}, ${primaryRgb.g}, ${primaryRgb.b}, .56), 0 0 24px rgba(${primaryRgb.r}, ${primaryRgb.g}, ${primaryRgb.b}, .3), 0 1px 3px rgba(0, 0, 0, .38)`;
+        subShadow = '0 1px 4px rgba(0, 0, 0, .42)';
+    }
+
+    const subSizePx = Math.max(11, Math.round(style.fontSize * 0.78 * 10) / 10);
+    const barJustify = style.textAlign === 'left'
+        ? 'flex-start'
+        : style.textAlign === 'right'
+            ? 'flex-end'
+            : 'center';
+
+    return {
+        transparent,
+        colors,
+        vars: {
+            '--nmc-fl-color': colors.primaryColor,
+            '--nmc-fl-sub': colors.subColor,
+            '--nmc-fl-bg': bgCss,
+            '--nmc-fl-blur': blurCss,
+            '--nmc-fl-border': borderCss,
+            '--nmc-fl-shadow': boxShadowCss,
+            '--nmc-fl-font': resolveFloatingLyricsFontStack(style),
+            '--nmc-fl-size': `${style.fontSize}px`,
+            '--nmc-fl-sub-size': `${subSizePx}px`,
+            '--nmc-fl-weight': style.fontWeight,
+            '--nmc-fl-align': style.textAlign,
+            '--nmc-fl-bar-justify': barJustify,
+            '--nmc-fl-text-shadow': textShadow,
+            '--nmc-fl-sub-shadow': subShadow,
+            '--nmc-fl-stroke': textStroke,
+            '--nmc-fl-sub-stroke': subStroke,
+            '--nmc-fl-width': `${style.maxWidth}px`,
+            '--nmc-fl-btn-color': darkSurface ? 'rgba(240, 240, 246, .82)' : 'rgba(60, 60, 67, .76)',
+            '--nmc-fl-btn-hover-bg': darkSurface ? 'rgba(255, 255, 255, .14)' : 'rgba(0, 0, 0, .07)',
+            '--nmc-fl-btn-hover-fg': darkSurface ? '#ffffff' : '#1d1d1f',
+        },
+    };
+}
+
+function currentFloatingLyricsStyle() {
+    extension_settings[EXTENSION_KEY] ||= {};
+    extension_settings[EXTENSION_KEY].floatingLyricsStyle = normalizeFloatingLyricsStyle(
+        extension_settings[EXTENSION_KEY].floatingLyricsStyle,
+    );
+    return extension_settings[EXTENSION_KEY].floatingLyricsStyle;
+}
+
+function applyFloatingLyricsVarsToNode(node, computed) {
+    if (!node || !computed) {
+        return;
+    }
+    node.dataset.transparent = String(computed.transparent);
+    for (const [prop, val] of Object.entries(computed.vars)) {
+        node.style.setProperty(prop, val);
+    }
+}
+
+function applyFloatingLyricsStyle() {
+    const style = currentFloatingLyricsStyle();
+    const uiTheme = extension_settings[EXTENSION_KEY]?.uiTheme === 'dark' ? 'dark' : 'light';
+    const computed = computeFloatingLyricsCssVars(style, uiTheme);
+    const floatingNode = element('nmcnativeFloatingLyricsPanel');
+    if (floatingNode) {
+        applyFloatingLyricsVarsToNode(floatingNode, computed);
+        if (!floatingNode.hidden && floatingNode.classList.contains('nmcnative-float-placed')) {
+            applyFloatingLyricsPosition(floatingNode);
+        }
+    }
+    const previewNode = element('nmcnativeLyricsStylePreview');
+    if (previewNode) {
+        applyFloatingLyricsVarsToNode(previewNode, computed);
+    }
+}
+
+function renderFloatingLyricsPresets() {
+    const container = element('nmcnativeFlPresets');
+    if (!container || container.children.length) {
+        return;
+    }
+    for (const preset of FLOATING_LYRICS_STYLE_PRESETS) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'nmcnative-fl-preset-chip';
+        btn.dataset.flPreset = preset.id;
+        btn.setAttribute('role', 'radio');
+        btn.setAttribute('aria-checked', 'false');
+        const dot = document.createElement('span');
+        dot.className = 'nmcnative-fl-preset-dot';
+        dot.style.background = preset.swatch;
+        dot.setAttribute('aria-hidden', 'true');
+        const text = document.createElement('span');
+        text.textContent = preset.label;
+        btn.append(dot, text);
+        btn.addEventListener('click', () => {
+            const current = currentFloatingLyricsStyle();
+            const nextPatch = {
+                ...preset.patch,
+                preset: preset.id,
+            };
+            if (preset.recommendedFont && current.fontPreset === 'system') {
+                nextPatch.fontPreset = preset.recommendedFont;
+            }
+            updateFloatingLyricsStyle(nextPatch);
+        });
+        container.append(btn);
+    }
+}
+
+function renderFloatingLyricsStyleControls() {
+    renderFloatingLyricsPresets();
+    const style = currentFloatingLyricsStyle();
+    const uiTheme = extension_settings[EXTENSION_KEY]?.uiTheme === 'dark' ? 'dark' : 'light';
+    const colors = effectiveFloatingLyricsColors(style, uiTheme);
+
+    document.querySelectorAll('#nmcnativeFlPresets [data-fl-preset]').forEach(btn => {
+        const active = btn.dataset.flPreset === style.preset;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-checked', String(active));
+    });
+
+    const quickBox = element('nmcnativeFloatingLyricsQuick');
+    if (quickBox) {
+        quickBox.checked = floatingLyricsEnabled();
+    }
+
+    const colorBindings = [
+        ['nmcnativeFlPrimaryColor', 'nmcnativeFlPrimaryHex', colors.primaryColor],
+        ['nmcnativeFlSubColor', 'nmcnativeFlSubHex', colors.subColor],
+        ['nmcnativeFlBgColor', 'nmcnativeFlBgHex', colors.bgColor],
+    ];
+    for (const [pickerId, hexId, hexValue] of colorBindings) {
+        const picker = element(pickerId);
+        if (picker) {
+            picker.value = hexValue;
+        }
+        const hexInput = element(hexId);
+        if (hexInput && document.activeElement !== hexInput) {
+            hexInput.value = hexValue.toUpperCase();
+        }
+    }
+
+    const opacitySlider = element('nmcnativeFlBgOpacity');
+    if (opacitySlider) {
+        opacitySlider.value = String(style.bgOpacity);
+    }
+    setText(
+        'nmcnativeFlBgOpacityVal',
+        style.bgOpacity === 0 ? '0%（全透明）' : `${style.bgOpacity}%`,
+    );
+
+    const blurSlider = element('nmcnativeFlBlur');
+    if (blurSlider) {
+        blurSlider.value = String(style.backdropBlur);
+    }
+    setText('nmcnativeFlBlurVal', `${style.backdropBlur}px`);
+
+    const borderBox = element('nmcnativeFlShowBorder');
+    if (borderBox) {
+        borderBox.checked = style.showBorder;
+    }
+
+    const fontSelect = element('nmcnativeFlFontPreset');
+    if (fontSelect) {
+        fontSelect.value = style.fontPreset;
+    }
+    const customField = element('nmcnativeFlCustomFontField');
+    if (customField) {
+        customField.hidden = style.fontPreset !== 'custom';
+    }
+    const customInput = element('nmcnativeFlCustomFont');
+    if (customInput && document.activeElement !== customInput) {
+        customInput.value = style.customFont;
+    }
+
+    const effectSelect = element('nmcnativeFlTextEffect');
+    if (effectSelect) {
+        effectSelect.value = style.textEffect;
+    }
+    const weightSelect = element('nmcnativeFlFontWeight');
+    if (weightSelect) {
+        weightSelect.value = style.fontWeight;
+    }
+    const alignSelect = element('nmcnativeFlTextAlign');
+    if (alignSelect) {
+        alignSelect.value = style.textAlign;
+    }
+
+    const sizeSlider = element('nmcnativeFlFontSize');
+    if (sizeSlider) {
+        sizeSlider.value = String(style.fontSize);
+    }
+    setText('nmcnativeFlFontSizeVal', `${style.fontSize}px`);
+
+    const widthSlider = element('nmcnativeFlMaxWidth');
+    if (widthSlider) {
+        widthSlider.value = String(style.maxWidth);
+    }
+    setText('nmcnativeFlMaxWidthVal', `${style.maxWidth}px`);
+}
+
+function updateFloatingLyricsStyle(patch = {}, { markCustom = false, resetAll = false } = {}) {
+    const base = resetAll ? { ...DEFAULT_FLOATING_LYRICS_STYLE } : currentFloatingLyricsStyle();
+    const uiTheme = extension_settings[EXTENSION_KEY]?.uiTheme === 'dark' ? 'dark' : 'light';
+    const seedColors = base.followThemeColors && markCustom
+        ? effectiveFloatingLyricsColors(base, uiTheme)
+        : {};
+    const merged = {
+        ...base,
+        ...seedColors,
+        ...patch,
+    };
+    if (markCustom) {
+        merged.preset = 'custom';
+        if ('primaryColor' in patch || 'subColor' in patch || 'bgColor' in patch) {
+            merged.followThemeColors = false;
+        }
+    }
+    extension_settings[EXTENSION_KEY].floatingLyricsStyle = normalizeFloatingLyricsStyle(merged);
+    saveSettingsDebounced();
+    applyFloatingLyricsStyle();
+    renderFloatingLyricsStyleControls();
+}
+
+function openFloatingLyricsStylePanel() {
+    if (!panelVisible()) {
+        setFloatingWindowOpen(true);
+    }
+    activateTab('player');
+    const details = element('nmcnativeFloatingLyricsStyleDetails');
+    if (details) {
+        details.open = true;
+        const viewport = details.closest('.nmcnative-viewport');
+        if (viewport) {
+            const detailRect = details.getBoundingClientRect();
+            const viewportRect = viewport.getBoundingClientRect();
+            viewport.scrollTop = Math.max(0, viewport.scrollTop + detailRect.top - viewportRect.top - 10);
+        }
+    }
+}
+
+function bindFloatingLyricsStyleEvents() {
+    element('nmcnativeFloatingLyricsQuick')?.addEventListener('change', event => {
+        setFloatingLyrics(event.target.checked);
+    });
+    element('nmcnativeFlReset')?.addEventListener('click', () => {
+        updateFloatingLyricsStyle({}, { resetAll: true });
+    });
+
+    const bindColorPair = (pickerId, hexId, key) => {
+        element(pickerId)?.addEventListener('input', event => {
+            updateFloatingLyricsStyle({ [key]: event.target.value }, { markCustom: true });
+        });
+        const hexInput = element(hexId);
+        hexInput?.addEventListener('input', event => {
+            const raw = event.target.value.trim();
+            if (/^#?[0-9a-fA-F]{6}$/.test(raw)) {
+                updateFloatingLyricsStyle({ [key]: normalizeHexColor(raw) }, { markCustom: true });
+            }
+        });
+        hexInput?.addEventListener('change', event => {
+            const normalized = normalizeHexColor(event.target.value, currentFloatingLyricsStyle()[key]);
+            event.target.value = normalized.toUpperCase();
+            updateFloatingLyricsStyle({ [key]: normalized }, { markCustom: true });
+        });
+    };
+    bindColorPair('nmcnativeFlPrimaryColor', 'nmcnativeFlPrimaryHex', 'primaryColor');
+    bindColorPair('nmcnativeFlSubColor', 'nmcnativeFlSubHex', 'subColor');
+    bindColorPair('nmcnativeFlBgColor', 'nmcnativeFlBgHex', 'bgColor');
+
+    element('nmcnativeFlBgOpacity')?.addEventListener('input', event => {
+        const bgOpacity = Number(event.target.value);
+        updateFloatingLyricsStyle({ bgOpacity }, { markCustom: true });
+    });
+    element('nmcnativeFlBlur')?.addEventListener('input', event => {
+        updateFloatingLyricsStyle({ backdropBlur: Number(event.target.value) }, { markCustom: true });
+    });
+    element('nmcnativeFlShowBorder')?.addEventListener('change', event => {
+        updateFloatingLyricsStyle({ showBorder: event.target.checked }, { markCustom: true });
+    });
+    element('nmcnativeFlFontPreset')?.addEventListener('change', event => {
+        updateFloatingLyricsStyle({ fontPreset: event.target.value });
+    });
+    element('nmcnativeFlCustomFont')?.addEventListener('input', event => {
+        updateFloatingLyricsStyle({ customFont: event.target.value, fontPreset: 'custom' });
+    });
+    element('nmcnativeFlTextEffect')?.addEventListener('change', event => {
+        updateFloatingLyricsStyle({ textEffect: event.target.value }, { markCustom: true });
+    });
+    element('nmcnativeFlFontWeight')?.addEventListener('change', event => {
+        updateFloatingLyricsStyle({ fontWeight: event.target.value });
+    });
+    element('nmcnativeFlTextAlign')?.addEventListener('change', event => {
+        updateFloatingLyricsStyle({ textAlign: event.target.value });
+    });
+    element('nmcnativeFlFontSize')?.addEventListener('input', event => {
+        updateFloatingLyricsStyle({ fontSize: Number(event.target.value) });
+    });
+    element('nmcnativeFlMaxWidth')?.addEventListener('input', event => {
+        updateFloatingLyricsStyle({ maxWidth: Number(event.target.value) });
+    });
+}
+
 function lyricTranslationEnabled() {
     return extension_settings[EXTENSION_KEY]?.lyricTranslation !== false;
 }
@@ -2023,11 +2637,12 @@ function ensureFloatingLyrics() {
     node.title = '点击显示详细信息';
     node.innerHTML = `
         <div class="nmcnative-float-bar">
-            <span class="nmcnative-float-grip" title="拖动移动位置" aria-hidden="true"><i class="fa-solid fa-grip-lines"></i></span>
+            <span class="nmcnative-float-grip" title="拖动移动位置（双击归位）" aria-hidden="true"><i class="fa-solid fa-grip-lines"></i></span>
             <span class="nmcnative-float-song"></span>
             <button type="button" class="nmcnative-float-btn" data-float-action="toggle" title="播放/暂停" aria-label="播放/暂停"><i class="fa-solid fa-play"></i></button>
             <button type="button" class="nmcnative-float-btn" data-float-action="next" title="下一首" aria-label="下一首"><i class="fa-solid fa-forward-step"></i></button>
             <button type="button" class="nmcnative-float-btn" data-float-action="translation" title="切换中文翻译" aria-label="切换中文翻译">译</button>
+            <button type="button" class="nmcnative-float-btn" data-float-action="style" title="自定义歌词颜色与字体" aria-label="自定义歌词颜色与字体"><i class="fa-solid fa-palette"></i></button>
             <button type="button" class="nmcnative-float-btn" data-float-action="close" title="关闭悬浮歌词" aria-label="关闭悬浮歌词"><i class="fa-solid fa-xmark"></i></button>
         </div>
         <p class="nmcnative-float-line"></p>
@@ -2035,6 +2650,7 @@ function ensureFloatingLyrics() {
     `;
     document.body.append(node);
     bindFloatingLyrics(node);
+    applyFloatingLyricsStyle();
     applyFloatingLyricsPosition(node);
     return node;
 }
@@ -2098,16 +2714,23 @@ function bindFloatingLyrics(node) {
     node.addEventListener('click', event => {
         const action = event.target.closest('[data-float-action]')?.dataset.floatAction;
         const audio = element('nmcnativePlayerAudio');
-        if (action === 'toggle' && audio?.src) {
-            if (audio.paused) {
-                void audio.play().catch(error => setMessage(error?.message || '播放失败', 'error'));
+        if (action === 'toggle') {
+            if (audio?.src) {
+                if (audio.paused) {
+                    void audio.play().catch(error => setMessage(error?.message || '播放失败', 'error'));
+                } else {
+                    audio.pause();
+                }
             } else {
-                audio.pause();
+                setFloatingWindowOpen(true);
+                activateTab('player');
             }
         } else if (action === 'next') {
             void withBusy('正在切换下一首...', () => playNextPlayerSong());
         } else if (action === 'translation') {
             setLyricTranslation(!lyricTranslationEnabled());
+        } else if (action === 'style') {
+            openFloatingLyricsStylePanel();
         } else if (action === 'close') {
             setFloatingLyrics(false);
         } else if (!action && !event.target.closest('.nmcnative-float-bar')) {
@@ -2135,7 +2758,32 @@ function setFloatingLyricsExpanded(node, expanded) {
 }
 
 function renderFloatingLyrics() {
-    if (!floatingLyricsEnabled() || !state.playerSong) {
+    const line = state.lyricLines[state.lyricIndex];
+    const nextLine = state.lyricLines[state.lyricIndex + 1];
+    const showTranslation = lyricTranslationEnabled();
+    const song = state.playerSong;
+
+    let mainText = '夏夜里的晚风 吹拂着你在我怀中';
+    let subText = showTranslation ? 'I still remember the neon evening breeze' : '';
+    if (song) {
+        if (!state.lyricLines.length) {
+            mainText = song.name;
+            subText = '暂无歌词';
+        } else if (!line) {
+            mainText = song.name;
+            subText = song.artist || '';
+        } else {
+            mainText = line.text;
+            subText = showTranslation && line.translation
+                ? line.translation
+                : nextLine?.text || '';
+        }
+    }
+
+    setText('nmcnativeFlPreviewLine', mainText);
+    setText('nmcnativeFlPreviewSub', subText);
+
+    if (!floatingLyricsEnabled()) {
         const existing = element('nmcnativeFloatingLyricsPanel');
         if (existing) {
             existing.hidden = true;
@@ -2144,34 +2792,17 @@ function renderFloatingLyrics() {
     }
     const node = ensureFloatingLyrics();
     node.hidden = false;
+    applyFloatingLyricsStyle();
     const audio = element('nmcnativePlayerAudio');
-    const line = state.lyricLines[state.lyricIndex];
-    const nextLine = state.lyricLines[state.lyricIndex + 1];
-    const showTranslation = lyricTranslationEnabled();
-    const song = state.playerSong;
     node.querySelector('.nmcnative-float-song').textContent = song
         ? `${song.name}${song.artist ? ` - ${song.artist}` : ''}`
-        : '网易云音乐';
-    let mainText = '';
-    let subText = '';
-    if (!state.lyricLines.length) {
-        mainText = song.name;
-        subText = '暂无歌词';
-    } else if (!line) {
-        mainText = song.name;
-        subText = song.artist || '';
-    } else {
-        mainText = line.text;
-        subText = showTranslation && line.translation
-            ? line.translation
-            : nextLine?.text || '';
-    }
+        : '网易云音乐 · 悬浮歌词';
     node.querySelector('.nmcnative-float-line').textContent = mainText;
     const sub = node.querySelector('.nmcnative-float-translation');
     sub.textContent = subText;
-    sub.classList.toggle('nmcnative-float-next', Boolean(line && subText && !(showTranslation && line.translation)));
+    sub.classList.toggle('nmcnative-float-next', Boolean(song && line && subText && !(showTranslation && line.translation)));
     const translationButton = node.querySelector('[data-float-action="translation"]');
-    translationButton.hidden = !state.lyricHasTranslation;
+    translationButton.hidden = Boolean(song && !state.lyricHasTranslation);
     translationButton.setAttribute('aria-pressed', String(showTranslation));
     const icon = node.querySelector('[data-float-action="toggle"] i');
     const playing = Boolean(audio?.src && !audio.paused);
@@ -2198,9 +2829,11 @@ function updateLyricOptionControls() {
     if (translationBox) {
         translationBox.checked = translation;
     }
-    const floatingBox = element('nmcnativeFloatingLyrics');
-    if (floatingBox) {
-        floatingBox.checked = floating;
+    for (const boxId of ['nmcnativeFloatingLyrics', 'nmcnativeFloatingLyricsQuick']) {
+        const floatingBox = element(boxId);
+        if (floatingBox) {
+            floatingBox.checked = floating;
+        }
     }
     element('nmcnativePlayerLyrics')?.classList.toggle('nmcnative-hide-translation', !translation);
 }
@@ -6763,36 +7396,243 @@ function injectStyles() {
         }
 
         /* ==========================================================================
-           6. Floating Desktop Lyrics — Light & Dark Frosted Glass Pill
+           6. Floating Desktop Lyrics & Customizer — Colors, Fonts & Frosted/Pure Modes
            ========================================================================== */
+        .nmcnative-app-core .nmcnative-fl-customizer {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+        .nmcnative-app-core .nmcnative-fl-head-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+        .nmcnative-app-core .nmcnative-fl-preview-stage {
+            position: relative;
+            padding: 14px 12px;
+            border-radius: 16px;
+            background:
+                radial-gradient(80% 120% at 15% 15%, rgba(250, 35, 59, .14) 0%, transparent 65%),
+                radial-gradient(80% 120% at 85% 85%, rgba(88, 130, 225, .18) 0%, transparent 68%),
+                linear-gradient(135deg, rgba(118, 126, 148, .22) 0%, rgba(78, 86, 108, .28) 100%);
+            border: 1px solid var(--nmc-hairline);
+            overflow: hidden;
+        }
+        .nmcnative-floating-window[data-nmc-theme="dark"] .nmcnative-app-core .nmcnative-fl-preview-stage {
+            background:
+                radial-gradient(80% 120% at 15% 15%, rgba(255, 55, 95, .16) 0%, transparent 65%),
+                radial-gradient(80% 120% at 85% 85%, rgba(70, 130, 240, .18) 0%, transparent 68%),
+                linear-gradient(135deg, rgba(34, 38, 52, .85) 0%, rgba(20, 22, 30, .92) 100%);
+        }
+        .nmcnative-app-core .nmcnative-fl-preview-card {
+            width: 100%;
+            padding: 10px 14px 11px;
+            border-radius: 16px;
+            border: 1px solid var(--nmc-fl-border, rgba(15, 23, 42, .08));
+            background: var(--nmc-fl-bg, rgba(255, 255, 255, .88));
+            backdrop-filter: var(--nmc-fl-blur, blur(26px) saturate(180%));
+            -webkit-backdrop-filter: var(--nmc-fl-blur, blur(26px) saturate(180%));
+            box-shadow: var(--nmc-fl-shadow, 0 12px 28px -8px rgba(15, 23, 42, .18));
+            color: var(--nmc-fl-color, #1d1d1f);
+            font-family: var(--nmc-fl-font, inherit);
+            text-align: var(--nmc-fl-align, center);
+            transition: background .18s ease, border-color .18s ease, color .18s ease, box-shadow .18s ease;
+        }
+        .nmcnative-app-core .nmcnative-fl-preview-card .nmcnative-float-line,
+        .nmcnative-floating-lyrics .nmcnative-float-line {
+            margin: 0;
+            font-family: var(--nmc-fl-font, inherit);
+            font-size: var(--nmc-fl-size, 16px);
+            font-weight: var(--nmc-fl-weight, 700);
+            color: var(--nmc-fl-color, inherit);
+            line-height: 1.38;
+            text-shadow: var(--nmc-fl-text-shadow, none);
+            -webkit-text-stroke: var(--nmc-fl-stroke, 0px transparent);
+            paint-order: stroke fill;
+            word-break: break-word;
+        }
+        .nmcnative-app-core .nmcnative-fl-preview-card .nmcnative-float-translation,
+        .nmcnative-floating-lyrics .nmcnative-float-translation {
+            margin: 3px 0 0;
+            font-family: var(--nmc-fl-font, inherit);
+            font-size: var(--nmc-fl-sub-size, 12.5px);
+            font-weight: 500;
+            color: var(--nmc-fl-sub, #86868b);
+            line-height: 1.34;
+            text-shadow: var(--nmc-fl-sub-shadow, none);
+            -webkit-text-stroke: var(--nmc-fl-sub-stroke, 0px transparent);
+            paint-order: stroke fill;
+            word-break: break-word;
+        }
+        .nmcnative-app-core .nmcnative-fl-preview-card .nmcnative-float-translation:empty,
+        .nmcnative-floating-lyrics .nmcnative-float-translation:empty {
+            display: none;
+        }
+        .nmcnative-app-core .nmcnative-fl-block {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .nmcnative-app-core .nmcnative-fl-label {
+            font-size: .73rem;
+            font-weight: 600;
+            color: var(--nmc-sub);
+            letter-spacing: .01em;
+        }
+        .nmcnative-app-core .nmcnative-fl-presets {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 6px;
+        }
+        .nmcnative-app-core .nmcnative-fl-preset-chip {
+            appearance: none;
+            min-height: 32px;
+            padding: 5px 8px;
+            border-radius: 10px;
+            border: 1px solid transparent;
+            background: var(--nmc-fill);
+            color: var(--nmc-ink);
+            font-family: inherit;
+            font-size: .74rem;
+            font-weight: 500;
+            display: inline-flex;
+            align-items: center;
+            justify-content: flex-start;
+            gap: 6px;
+            cursor: pointer;
+            transition: background .15s ease, border-color .15s ease, transform .12s ease;
+        }
+        .nmcnative-app-core .nmcnative-fl-preset-chip:hover {
+            background: var(--nmc-fill-hover);
+        }
+        .nmcnative-app-core .nmcnative-fl-preset-chip.active {
+            border-color: var(--nmc-rose);
+            background: var(--nmc-rose-soft);
+            color: var(--nmc-rose);
+            font-weight: 600;
+        }
+        .nmcnative-app-core .nmcnative-fl-preset-dot {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            border: 1px solid rgba(128, 128, 138, .35);
+            flex-shrink: 0;
+        }
+        .nmcnative-app-core .nmcnative-fl-color-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 7px;
+        }
+        .nmcnative-app-core .nmcnative-fl-color-cell {
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+            padding: 7px 8px;
+            border-radius: 12px;
+            background: var(--nmc-subtle);
+        }
+        .nmcnative-app-core .nmcnative-fl-color-name {
+            font-size: .7rem;
+            font-weight: 500;
+            color: var(--nmc-sub);
+        }
+        .nmcnative-app-core .nmcnative-fl-swatch-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            min-width: 0;
+        }
+        .nmcnative-app-core .nmcnative-fl-swatch-row input[type="color"] {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 24px;
+            height: 24px;
+            min-height: 24px;
+            padding: 0;
+            border: 1px solid var(--nmc-hairline-strong);
+            border-radius: 50%;
+            background: transparent;
+            cursor: pointer;
+            flex-shrink: 0;
+            overflow: hidden;
+        }
+        .nmcnative-app-core .nmcnative-fl-swatch-row input[type="color"]::-webkit-color-swatch-wrapper {
+            padding: 0;
+        }
+        .nmcnative-app-core .nmcnative-fl-swatch-row input[type="color"]::-webkit-color-swatch {
+            border: none;
+            border-radius: 50%;
+        }
+        .nmcnative-app-core .nmcnative-fl-swatch-row input[type="color"]::-moz-color-swatch {
+            border: none;
+            border-radius: 50%;
+        }
+        .nmcnative-app-core .nmcnative-fl-swatch-row .nmcnative-fl-hex {
+            min-width: 0;
+            min-height: 26px;
+            padding: 2px 5px;
+            border-radius: 7px;
+            background: var(--nmc-fill);
+            font-family: "SF Mono", Consolas, monospace;
+            font-size: .71rem;
+            text-transform: uppercase;
+            text-align: center;
+        }
+        .nmcnative-app-core .nmcnative-fl-sliders {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 10px;
+            margin-top: 2px;
+        }
+        .nmcnative-app-core .nmcnative-fl-slider-row {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .nmcnative-app-core .nmcnative-fl-slider-meta {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 4px;
+        }
+        .nmcnative-app-core .nmcnative-fl-val {
+            font-size: .71rem;
+            font-weight: 600;
+            color: var(--nmc-ink);
+            font-variant-numeric: tabular-nums;
+        }
+        .nmcnative-app-core .nmcnative-fl-range {
+            width: 100%;
+            height: 5px;
+            margin: 3px 0;
+            accent-color: var(--nmc-rose);
+            cursor: pointer;
+        }
+
+        .nmcnative-floating-lyrics,
+        .nmcnative-floating-lyrics * {
+            box-sizing: border-box;
+        }
         .nmcnative-floating-lyrics {
             position: fixed;
             left: 50%;
             bottom: 24px;
             transform: translateX(-50%);
             z-index: 9999;
-            width: min(420px, calc(100vw - 28px));
+            width: min(var(--nmc-fl-width, 420px), calc(100vw - 28px));
             padding: 10px 16px 12px;
             border-radius: 20px;
-            border: 1px solid rgba(15, 23, 42, .08);
-            background: rgba(255, 255, 255, .88);
-            backdrop-filter: blur(26px) saturate(180%);
-            -webkit-backdrop-filter: blur(26px) saturate(180%);
-            box-shadow:
-                0 18px 44px -10px rgba(15, 23, 42, .18),
-                0 2px 8px rgba(15, 23, 42, .06);
-            color: #1d1d1f;
-            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Microsoft YaHei", sans-serif;
-            text-align: center;
+            border: 1px solid var(--nmc-fl-border, rgba(15, 23, 42, .08));
+            background: var(--nmc-fl-bg, rgba(255, 255, 255, .88));
+            backdrop-filter: var(--nmc-fl-blur, blur(26px) saturate(180%));
+            -webkit-backdrop-filter: var(--nmc-fl-blur, blur(26px) saturate(180%));
+            box-shadow: var(--nmc-fl-shadow, 0 18px 44px -10px rgba(15, 23, 42, .18), 0 2px 8px rgba(15, 23, 42, .06));
+            color: var(--nmc-fl-color, #1d1d1f);
+            font-family: var(--nmc-fl-font, -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Microsoft YaHei", sans-serif);
+            text-align: var(--nmc-fl-align, center);
             transition: background .2s ease, border-color .2s ease, color .2s ease, box-shadow .2s ease;
-        }
-        .nmcnative-floating-lyrics[data-nmc-theme="dark"] {
-            border-color: rgba(255, 255, 255, .1);
-            background: rgba(26, 26, 30, .88);
-            box-shadow:
-                0 20px 48px -10px rgba(0, 0, 0, .55),
-                0 2px 10px rgba(0, 0, 0, .3);
-            color: #f5f5f7;
         }
         .nmcnative-floating-lyrics.nmcnative-float-placed {
             transform: none;
@@ -6801,28 +7641,51 @@ function injectStyles() {
         .nmcnative-floating-lyrics .nmcnative-float-bar {
             display: flex;
             align-items: center;
-            justify-content: center;
-            gap: 6px;
-            margin-bottom: 4px;
+            justify-content: var(--nmc-fl-bar-justify, center);
+            gap: 5px;
+            margin-bottom: 5px;
             cursor: grab;
-            opacity: .68;
-            transition: opacity .16s ease;
+            opacity: .72;
+            transition: opacity .18s ease, background .18s ease;
         }
         .nmcnative-floating-lyrics:hover .nmcnative-float-bar,
-        .nmcnative-floating-lyrics.nmcnative-float-expanded .nmcnative-float-bar {
+        .nmcnative-floating-lyrics.nmcnative-float-expanded .nmcnative-float-bar,
+        .nmcnative-floating-lyrics.nmcnative-float-dragging .nmcnative-float-bar {
             opacity: 1;
         }
+        @media (hover: hover) {
+            .nmcnative-floating-lyrics[data-transparent="true"]:not(:hover):not(.nmcnative-float-expanded):not(.nmcnative-float-dragging) .nmcnative-float-bar {
+                opacity: 0;
+            }
+        }
+        .nmcnative-floating-lyrics[data-transparent="true"]:hover .nmcnative-float-bar,
+        .nmcnative-floating-lyrics[data-transparent="true"].nmcnative-float-expanded .nmcnative-float-bar,
+        .nmcnative-floating-lyrics[data-transparent="true"].nmcnative-float-dragging .nmcnative-float-bar {
+            width: fit-content;
+            max-width: 100%;
+            margin-left: auto;
+            margin-right: auto;
+            padding: 3px 10px;
+            border-radius: 999px;
+            background: rgba(22, 24, 30, .74);
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
+            border: 1px solid rgba(255, 255, 255, .14);
+        }
+        .nmcnative-floating-lyrics .nmcnative-float-grip {
+            font-size: .66rem;
+            color: var(--nmc-fl-sub, #86868b);
+            display: inline-flex;
+            align-items: center;
+        }
         .nmcnative-floating-lyrics .nmcnative-float-song {
-            max-width: 220px;
+            max-width: 210px;
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
             font-size: .69rem;
             font-weight: 500;
-            color: #86868b;
-        }
-        .nmcnative-floating-lyrics[data-nmc-theme="dark"] .nmcnative-float-song {
-            color: #98989f;
+            color: var(--nmc-fl-sub, #86868b);
         }
         .nmcnative-floating-lyrics .nmcnative-float-btn {
             appearance: none;
@@ -6832,42 +7695,32 @@ function injectStyles() {
             border: 0;
             border-radius: 999px;
             background: transparent;
-            color: #6e6e73;
+            color: var(--nmc-fl-btn-color, #6e6e73);
             font-size: .68rem;
             display: inline-flex;
             align-items: center;
             justify-content: center;
             cursor: pointer;
-        }
-        .nmcnative-floating-lyrics[data-nmc-theme="dark"] .nmcnative-float-btn {
-            color: #a1a1a8;
+            transition: background .15s ease, color .15s ease;
         }
         .nmcnative-floating-lyrics .nmcnative-float-btn:hover {
-            background: rgba(0, 0, 0, .06);
-            color: #1d1d1f;
+            background: var(--nmc-fl-btn-hover-bg, rgba(0, 0, 0, .07));
+            color: var(--nmc-fl-btn-hover-fg, #1d1d1f);
         }
-        .nmcnative-floating-lyrics[data-nmc-theme="dark"] .nmcnative-float-btn:hover {
-            background: rgba(255, 255, 255, .1);
-            color: #f5f5f7;
+        .nmcnative-floating-lyrics[data-transparent="true"]:hover .nmcnative-float-grip,
+        .nmcnative-floating-lyrics[data-transparent="true"]:hover .nmcnative-float-song,
+        .nmcnative-floating-lyrics[data-transparent="true"].nmcnative-float-expanded .nmcnative-float-grip,
+        .nmcnative-floating-lyrics[data-transparent="true"].nmcnative-float-expanded .nmcnative-float-song {
+            color: rgba(245, 245, 247, .85);
         }
-        .nmcnative-floating-lyrics .nmcnative-float-line {
-            margin: 0;
-            font-size: .96rem;
-            font-weight: 700;
-            color: inherit;
-            line-height: 1.35;
+        .nmcnative-floating-lyrics[data-transparent="true"]:hover .nmcnative-float-btn,
+        .nmcnative-floating-lyrics[data-transparent="true"].nmcnative-float-expanded .nmcnative-float-btn {
+            color: rgba(245, 245, 247, .88);
         }
-        .nmcnative-floating-lyrics .nmcnative-float-translation {
-            margin: 2px 0 0;
-            font-size: .76rem;
-            color: #86868b;
-            line-height: 1.3;
-        }
-        .nmcnative-floating-lyrics[data-nmc-theme="dark"] .nmcnative-float-translation {
-            color: #98989f;
-        }
-        .nmcnative-floating-lyrics .nmcnative-float-translation:empty {
-            display: none;
+        .nmcnative-floating-lyrics[data-transparent="true"]:hover .nmcnative-float-btn:hover,
+        .nmcnative-floating-lyrics[data-transparent="true"].nmcnative-float-expanded .nmcnative-float-btn:hover {
+            background: rgba(255, 255, 255, .16);
+            color: #ffffff;
         }
 
         @media (max-width: 480px) {
@@ -6884,8 +7737,12 @@ function injectStyles() {
                 width: 122px;
                 height: 122px;
             }
-            .nmcnative-app-core .nmcnative-grid {
+            .nmcnative-app-core .nmcnative-grid,
+            .nmcnative-app-core .nmcnative-fl-sliders {
                 grid-template-columns: 1fr;
+            }
+            .nmcnative-app-core .nmcnative-fl-presets {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
             }
         }
     `;
@@ -7046,6 +7903,145 @@ function panelHtml() {
                             </div>
 
                             <div class="nmcnative-sheet-group">
+                                <details id="nmcnativeFloatingLyricsStyleDetails" class="nmcnative-sheet">
+                                    <summary>悬浮歌词美化</summary>
+                                    <div class="nmcnative-sheet-body nmcnative-fl-customizer">
+                                        <div class="nmcnative-fl-head-bar">
+                                            <label class="nmcnative-toggle">
+                                                <input id="nmcnativeFloatingLyricsQuick" type="checkbox">
+                                                <span>显示聊天页悬浮歌词</span>
+                                            </label>
+                                            <button id="nmcnativeFlReset" class="nmcnative-btn-mini" type="button">恢复默认</button>
+                                        </div>
+
+                                        <div class="nmcnative-fl-preview-stage" aria-label="悬浮歌词实时预览">
+                                            <div id="nmcnativeLyricsStylePreview" class="nmcnative-fl-preview-card">
+                                                <p id="nmcnativeFlPreviewLine" class="nmcnative-float-line">夏夜里的晚风 吹拂着你在我怀中</p>
+                                                <p id="nmcnativeFlPreviewSub" class="nmcnative-float-translation">I still remember the neon evening breeze</p>
+                                            </div>
+                                        </div>
+
+                                        <div class="nmcnative-fl-block">
+                                            <span class="nmcnative-fl-label">一键风格</span>
+                                            <div id="nmcnativeFlPresets" class="nmcnative-fl-presets" role="radiogroup" aria-label="悬浮歌词风格预设"></div>
+                                        </div>
+
+                                        <div class="nmcnative-fl-block">
+                                            <span class="nmcnative-fl-label">颜色与底板</span>
+                                            <div class="nmcnative-fl-color-grid">
+                                                <div class="nmcnative-fl-color-cell">
+                                                    <span class="nmcnative-fl-color-name">主歌词</span>
+                                                    <div class="nmcnative-fl-swatch-row">
+                                                        <input id="nmcnativeFlPrimaryColor" type="color" value="#1d1d1f" aria-label="主歌词颜色">
+                                                        <input id="nmcnativeFlPrimaryHex" class="nmcnative-fl-hex" type="text" maxlength="7" spellcheck="false" value="#1D1D1F" aria-label="主歌词色值">
+                                                    </div>
+                                                </div>
+                                                <div class="nmcnative-fl-color-cell">
+                                                    <span class="nmcnative-fl-color-name">译文 / 副词</span>
+                                                    <div class="nmcnative-fl-swatch-row">
+                                                        <input id="nmcnativeFlSubColor" type="color" value="#86868b" aria-label="译文与副词颜色">
+                                                        <input id="nmcnativeFlSubHex" class="nmcnative-fl-hex" type="text" maxlength="7" spellcheck="false" value="#86868B" aria-label="译文色值">
+                                                    </div>
+                                                </div>
+                                                <div class="nmcnative-fl-color-cell">
+                                                    <span class="nmcnative-fl-color-name">底板背景</span>
+                                                    <div class="nmcnative-fl-swatch-row">
+                                                        <input id="nmcnativeFlBgColor" type="color" value="#ffffff" aria-label="底板背景颜色">
+                                                        <input id="nmcnativeFlBgHex" class="nmcnative-fl-hex" type="text" maxlength="7" spellcheck="false" value="#FFFFFF" aria-label="底板色值">
+                                                    </div>
+                                                </div>
+                                            </div>
+                                            <div class="nmcnative-fl-sliders">
+                                                <div class="nmcnative-fl-slider-row">
+                                                    <div class="nmcnative-fl-slider-meta">
+                                                        <label for="nmcnativeFlBgOpacity">底板不透明度</label>
+                                                        <span id="nmcnativeFlBgOpacityVal" class="nmcnative-fl-val">88%</span>
+                                                    </div>
+                                                    <input id="nmcnativeFlBgOpacity" class="nmcnative-fl-range" type="range" min="0" max="100" step="1" value="88">
+                                                </div>
+                                                <div class="nmcnative-fl-slider-row">
+                                                    <div class="nmcnative-fl-slider-meta">
+                                                        <label for="nmcnativeFlBlur">毛玻璃模糊度</label>
+                                                        <span id="nmcnativeFlBlurVal" class="nmcnative-fl-val">26px</span>
+                                                    </div>
+                                                    <input id="nmcnativeFlBlur" class="nmcnative-fl-range" type="range" min="0" max="32" step="1" value="26">
+                                                </div>
+                                            </div>
+                                            <label class="nmcnative-toggle">
+                                                <input id="nmcnativeFlShowBorder" type="checkbox" checked>
+                                                <span>显示底板细描边与阴影（不透明度 0% 时自动无框）</span>
+                                            </label>
+                                        </div>
+
+                                        <div class="nmcnative-sub-divider"></div>
+
+                                        <div class="nmcnative-fl-block">
+                                            <span class="nmcnative-fl-label">字体与排版</span>
+                                            <div class="nmcnative-grid">
+                                                <div class="nmcnative-field">
+                                                    <label for="nmcnativeFlFontPreset">歌词字体</label>
+                                                    <select id="nmcnativeFlFontPreset">
+                                                        <option value="system">系统默认无衬线</option>
+                                                        <option value="rounded">圆润幼圆 / 等线</option>
+                                                        <option value="song">典雅宋体 / 明朝</option>
+                                                        <option value="kai">温润楷体 / 手写</option>
+                                                        <option value="fangsong">清秀仿宋 / 古风</option>
+                                                        <option value="serif">映画西文衬线</option>
+                                                        <option value="mono">等宽极客代码体</option>
+                                                        <option value="custom">自定义字体...</option>
+                                                    </select>
+                                                </div>
+                                                <div class="nmcnative-field">
+                                                    <label for="nmcnativeFlTextEffect">文字特效</label>
+                                                    <select id="nmcnativeFlTextEffect">
+                                                        <option value="none">无特效（毛玻璃推荐）</option>
+                                                        <option value="shadow">柔和立体阴影</option>
+                                                        <option value="stroke">清晰外描边（透明底推荐）</option>
+                                                        <option value="glow">氛围霓虹发光</option>
+                                                    </select>
+                                                </div>
+                                                <div id="nmcnativeFlCustomFontField" class="nmcnative-field nmcnative-field-wide" hidden>
+                                                    <label for="nmcnativeFlCustomFont">自定义字体名称（设备已安装或酒馆已加载字体，多个用逗号分隔）</label>
+                                                    <input id="nmcnativeFlCustomFont" type="text" maxlength="120" spellcheck="false" placeholder="如：霞鹜文楷, LXGW WenKai, HarmonyOS Sans SC">
+                                                </div>
+                                                <div class="nmcnative-field">
+                                                    <label for="nmcnativeFlFontWeight">字体粗细</label>
+                                                    <select id="nmcnativeFlFontWeight">
+                                                        <option value="400">纤细常规 (400)</option>
+                                                        <option value="500">自然适中 (500)</option>
+                                                        <option value="600">清晰半粗 (600)</option>
+                                                        <option value="700">醒目加粗 (700)</option>
+                                                    </select>
+                                                </div>
+                                                <div class="nmcnative-field">
+                                                    <label for="nmcnativeFlTextAlign">对齐方式</label>
+                                                    <select id="nmcnativeFlTextAlign">
+                                                        <option value="center">居中对齐</option>
+                                                        <option value="left">靠左对齐</option>
+                                                        <option value="right">靠右对齐</option>
+                                                    </select>
+                                                </div>
+                                            </div>
+                                            <div class="nmcnative-fl-sliders">
+                                                <div class="nmcnative-fl-slider-row">
+                                                    <div class="nmcnative-fl-slider-meta">
+                                                        <label for="nmcnativeFlFontSize">主歌词字号</label>
+                                                        <span id="nmcnativeFlFontSizeVal" class="nmcnative-fl-val">16px</span>
+                                                    </div>
+                                                    <input id="nmcnativeFlFontSize" class="nmcnative-fl-range" type="range" min="13" max="32" step="1" value="16">
+                                                </div>
+                                                <div class="nmcnative-fl-slider-row">
+                                                    <div class="nmcnative-fl-slider-meta">
+                                                        <label for="nmcnativeFlMaxWidth">悬浮区域宽度</label>
+                                                        <span id="nmcnativeFlMaxWidthVal" class="nmcnative-fl-val">420px</span>
+                                                    </div>
+                                                    <input id="nmcnativeFlMaxWidth" class="nmcnative-fl-range" type="range" min="280" max="760" step="10" value="420">
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </details>
+
                                 <details class="nmcnative-sheet">
                                     <summary>歌曲评论</summary>
                                     <div class="nmcnative-sheet-body">
@@ -7945,6 +8941,8 @@ function bindEvents() {
     bindCharacterNameEvents();
     bindPromptEditorEvents();
     renderPromptEditor();
+    bindFloatingLyricsStyleEvents();
+    renderFloatingLyricsStyleControls();
     const openFloatingBtn = element('nmcnativeOpenFloatingBtn');
     if (openFloatingBtn) {
         bindInteractiveActivate(openFloatingBtn, () => toggleFloatingWindow());

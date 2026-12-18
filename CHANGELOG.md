@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.16.0
+
+- Opened full floating lyrics appearance customization (`悬浮歌词美化`) with a live
+  preview card and a quick palette shortcut right on the floating lyrics toolbar.
+- Added 6 one-click floating lyrics style presets (`默认毛玻璃`, `纯净透明`, `绯红微光`,
+  `冰青霓虹`, `映画字幕`, `水墨宣纸`), including borderless `0%` transparent desktop
+  lyrics with auto-hiding hover capsule controls.
+- Added custom color pickers and hex inputs for primary lyrics, translation /
+  sub-lines and backdrop surface, plus backdrop opacity (`0%–100%`), frosted
+  blur (`0–32px`) and border/shadow toggles.
+- Added 7 built-in CJK/Western font stacks (`系统默认`, `圆润幼圆`, `典雅宋体`, `温润楷体`,
+  `清秀仿宋`, `映画衬线`, `等宽极客`) plus sanitized custom local/web font family input,
+  adjustable font size (`13–32px`), weight, alignment, width and text effects
+  (`无特效 / 柔和阴影 / 清晰外描边 / 氛围霓虹发光`).
+
 ## 1.15.0
 
 - Unified the extension drawer inside SillyTavern's Extensions panel with native
