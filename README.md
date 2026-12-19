@@ -408,16 +408,57 @@ python -B service.py
 
 ## 更新与卸载
 
-更新：
+> 更新时原有的 `config.json`（已扫码登录的账号、目标歌单、副 API 配置等）会自动保留，不会被覆盖。因为本插件同时包含前端和服务端两部分，不能只靠酒馆界面里的「更新扩展」，请按下面对应平台执行安装脚本。
+
+### 电脑 / 云服务器更新
+
+进入当初 `git clone` 下载本仓库的文件夹，拉取最新代码并重新运行安装脚本：
+
+**Windows（PowerShell）：**
+
+```powershell
+cd SillyTavern-Netease-Music-Companion-Native
+git pull
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -SillyTavernPath "D:\SillyTavern"
+```
+
+**macOS / Linux / 云服务器：**
 
 ```bash
 cd SillyTavern-Netease-Music-Companion-Native
 git pull
+./install.sh /path/to/SillyTavern
 ```
 
-然后重新运行安装脚本，重启 SillyTavern 并强制刷新浏览器，`config.json` 会保留。
+（将 `"D:\SillyTavern"` 或 `/path/to/SillyTavern` 换成你实际的酒馆目录。）
 
-卸载：删除以下两个目录，再在 SillyTavern 中移除扩展。
+运行完成后，**完全重启 SillyTavern**，并在浏览器按 `Ctrl + F5`（macOS 按 `Cmd + Shift + R`）强制刷新网页。
+
+### 手机端更新
+
+分两种情况，看你的酒馆本体运行在哪里：
+
+1. **手机只是用浏览器连电脑 / 云服务器的酒馆**
+   - 手机上不需要安装或执行任何命令。
+   - 先按上面的步骤在运行酒馆的电脑或云服务器上完成更新并**重启酒馆**。
+   - 手机浏览器刷新酒馆页面即可；如果界面仍是旧版（手机浏览器缓存了旧的 `index.js`），在手机浏览器设置中**清除该网页的缓存文件**（只清缓存即可，无需清除 Cookie）再重新打开。
+
+2. **酒馆直接装在安卓手机的 Termux 里**
+   - 打开 **Termux**，进入插件仓库目录拉取新版并重新执行安装脚本：
+
+     ```bash
+     cd "$HOME/SillyTavern-Netease-Music-Companion-Native"
+     git pull
+     ./install.sh "$HOME/SillyTavern"
+     ```
+
+     （若你的插件或酒馆放在其他目录，请替换为实际路径。）
+   - 在 Termux 中按 `Ctrl + C` 停止酒馆并重新启动（`cd "$HOME/SillyTavern" && node server.js`）。
+   - 回到手机浏览器刷新页面（若未生效同样清除一下浏览器缓存）。
+
+### 卸载
+
+删除以下两个目录，再重启 SillyTavern（或在扩展管理中移除前端扩展）：
 
 ```text
 SillyTavern/plugins/netease-music-companion-native
