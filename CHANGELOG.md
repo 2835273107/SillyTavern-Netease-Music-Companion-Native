@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.3
+
+- **Mobile Floating Ball & Lyrics Visibility Fix**: On mobile SillyTavern (`body { position: fixed }` plus `html` transform), the root element collapses to 0px height and bottom-anchored fixed overlays were pushed off-screen. The floating capsule and floating lyrics are now anchored from the top with `100dvh` + safe-area insets, placed above the chat input on narrow screens without overlapping, and the floating window uses `dvh` max height.
+- **Touch Dragging & Re-Layout**: Added `touch-action: none` to the capsule and window drag bar, a larger touch drag threshold, re-clamping on `visualViewport` resize / orientation change / keyboard show-hide, re-applying the saved lyrics position when the panel is shown, and removed sticky hover lift on touch devices.
+
 ## 2.0.2
 
 - **Multi-Device Account & Playlist Isolation**: Bound every tab's API & audio requests to its own `accountId` + `expectedAccountUid` (`X-NMCNative-Account` / `X-NMCNative-Account-Uid`) and explicit `playlist_id` / `expected_playlist_id`, preventing cross-device account switching or playlist changes from misdirecting comments, private messages, or added tracks.

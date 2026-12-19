@@ -2889,6 +2889,12 @@ function ensureFloatingLyrics() {
     return node;
 }
 
+function floatingViewportSize() {
+    const width = Math.round(window.visualViewport?.width || window.innerWidth || document.documentElement.clientWidth || 0);
+    const height = Math.round(window.visualViewport?.height || window.innerHeight || document.documentElement.clientHeight || 0);
+    return { width, height };
+}
+
 function applyFloatingLyricsPosition(node) {
     const position = extension_settings[EXTENSION_KEY]?.floatingLyricsPosition;
     if (!position) {
@@ -2897,8 +2903,9 @@ function applyFloatingLyricsPosition(node) {
         node.classList.remove('nmcnative-float-placed');
         return;
     }
-    const maxX = Math.max(0, window.innerWidth - Math.min(node.offsetWidth || 320, window.innerWidth));
-    const maxY = Math.max(0, window.innerHeight - (node.offsetHeight || 90));
+    const viewport = floatingViewportSize();
+    const maxX = Math.max(0, viewport.width - Math.min(node.offsetWidth || 320, viewport.width));
+    const maxY = Math.max(0, viewport.height - (node.offsetHeight || 90));
     node.style.left = `${Math.min(Math.max(0, position.x), maxX)}px`;
     node.style.top = `${Math.min(Math.max(0, position.y), maxY)}px`;
     node.classList.add('nmcnative-float-placed');
@@ -3095,7 +3102,11 @@ function renderFloatingLyrics() {
         return;
     }
     const node = ensureFloatingLyrics();
+    const wasHidden = node.hidden;
     node.hidden = false;
+    if (wasHidden && node.classList.contains('nmcnative-float-placed')) {
+        applyFloatingLyricsPosition(node);
+    }
     applyFloatingLyricsStyle();
     syncFloatingLyricsLockState(node);
     const audio = element('nmcnativePlayerAudio');
@@ -6627,6 +6638,7 @@ function injectStyles() {
             border-bottom: 0.5px solid var(--nmc-hairline);
             cursor: grab;
             user-select: none;
+            touch-action: none;
             flex-shrink: 0;
         }
         .nmcnative-floating-window.nmcnative-win-dragging .nmcnative-win-bar {
@@ -6766,9 +6778,17 @@ function injectStyles() {
         .nmcnative-floating-ball {
             position: fixed;
             right: 20px;
-            bottom: 100px;
+            /* Mobile SillyTavern sets body{position:fixed} and html{transform}, which collapses
+               html to 0px height and breaks bottom-anchoring. Anchor from the top instead. */
+            top: calc(100vh - 144px);
+            top: calc(100dvh - 144px - env(safe-area-inset-bottom, 0px));
+            bottom: auto;
             z-index: 9997;
             height: 44px;
+            max-width: calc(100vw - 12px);
+            touch-action: none;
+            -webkit-user-select: none;
+            -webkit-touch-callout: none;
             padding: 5px 8px 5px 6px;
             border-radius: 999px;
             border: 1px solid rgba(15, 23, 42, .09);
@@ -6797,8 +6817,10 @@ function injectStyles() {
         .nmcnative-floating-ball[data-window-open="true"] {
             border-color: rgba(250, 35, 59, .38);
         }
-        .nmcnative-floating-ball:hover {
-            transform: translateY(-1px);
+        @media (hover: hover) {
+            .nmcnative-floating-ball:hover {
+                transform: translateY(-1px);
+            }
         }
         .nmcnative-floating-ball.nmcnative-ball-dragging {
             cursor: grabbing;
@@ -8712,9 +8734,12 @@ function injectStyles() {
         .nmcnative-floating-lyrics {
             position: fixed;
             left: 50%;
-            bottom: 24px;
-            transform: translateX(-50%);
+            top: calc(100vh - 24px);
+            top: calc(100dvh - 24px - env(safe-area-inset-bottom, 0px));
+            bottom: auto;
+            transform: translate(-50%, -100%);
             z-index: 9999;
+            -webkit-touch-callout: none;
             width: min(var(--nmc-fl-width, 420px), calc(100vw - 28px));
             padding: 10px 16px 12px;
             border-radius: 20px;
@@ -8884,12 +8909,31 @@ function injectStyles() {
             color: #ffffff;
         }
 
+        @media (max-width: 1000px) {
+            .nmcnative-floating-lyrics {
+                top: calc(100vh - 84px);
+                top: calc(100dvh - 84px - env(safe-area-inset-bottom, 0px));
+            }
+            .nmcnative-floating-ball {
+                top: calc(100vh - 240px);
+                top: calc(100dvh - 240px - env(safe-area-inset-bottom, 0px));
+                right: 12px;
+            }
+            .nmcnative-floating-window {
+                max-height: calc(100vh - 80px);
+                max-height: calc(100dvh - 80px);
+            }
+        }
         @media (max-width: 480px) {
             .nmcnative-floating-window {
                 top: 10px;
                 right: 10px;
                 width: calc(100vw - 20px);
                 max-height: calc(100vh - 20px);
+                max-height: calc(100dvh - 20px);
+            }
+            .nmcnative-floating-ball .nmcnative-ball-title {
+                max-width: 96px;
             }
             .nmcnative-floating-window .nmcnative-viewport {
                 padding: 14px 14px 16px;
@@ -9555,10 +9599,11 @@ function applyFloatingWindowPosition(node) {
         node.classList.remove('nmcnative-win-placed');
         return;
     }
-    const width = Math.min(node.offsetWidth || 392, window.innerWidth);
-    const height = Math.min(node.offsetHeight || 520, window.innerHeight);
-    const maxX = Math.max(8, window.innerWidth - width - 8);
-    const maxY = Math.max(8, window.innerHeight - Math.min(height, 120));
+    const viewport = floatingViewportSize();
+    const width = Math.min(node.offsetWidth || 392, viewport.width);
+    const height = Math.min(node.offsetHeight || 520, viewport.height);
+    const maxX = Math.max(8, viewport.width - width - 8);
+    const maxY = Math.max(8, viewport.height - Math.min(height, 120));
     node.style.right = 'auto';
     node.style.left = `${Math.min(Math.max(8, position.x), maxX)}px`;
     node.style.top = `${Math.min(Math.max(8, position.y), maxY)}px`;
@@ -9659,10 +9704,11 @@ function applyFloatingBallPosition(node) {
         node.classList.remove('nmcnative-ball-placed');
         return;
     }
+    const viewport = floatingViewportSize();
     const width = node.offsetWidth || 136;
     const height = node.offsetHeight || 42;
-    const maxX = Math.max(6, window.innerWidth - width - 6);
-    const maxY = Math.max(6, window.innerHeight - height - 6);
+    const maxX = Math.max(6, viewport.width - width - 6);
+    const maxY = Math.max(6, viewport.height - height - 6);
     node.style.right = 'auto';
     node.style.bottom = 'auto';
     node.style.left = `${Math.min(Math.max(6, position.x), maxX)}px`;
@@ -9714,7 +9760,8 @@ function ensureFloatingBall() {
         if (!drag || drag.id !== event.pointerId) {
             return;
         }
-        if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 5) {
+        const dragThreshold = event.pointerType === 'touch' ? 9 : 5;
+        if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > dragThreshold) {
             drag.moved = true;
             suppressClick = true;
             ball.setPointerCapture(event.pointerId);
@@ -10039,7 +10086,7 @@ function syncExternalEntries() {
     syncWandMenuEntry();
     if (!state.windowResizeBound) {
         state.windowResizeBound = true;
-        window.addEventListener('resize', () => {
+        const relayoutFloating = () => {
             const win = element('nmcnativeFloatingWindow');
             if (win && !win.hidden) {
                 applyFloatingWindowPosition(win);
@@ -10048,7 +10095,14 @@ function syncExternalEntries() {
             if (ball && !ball.hidden) {
                 applyFloatingBallPosition(ball);
             }
-        });
+            const lyrics = element('nmcnativeFloatingLyricsPanel');
+            if (lyrics && !lyrics.hidden) {
+                applyFloatingLyricsPosition(lyrics);
+            }
+        };
+        window.addEventListener('resize', relayoutFloating);
+        window.addEventListener('orientationchange', () => window.setTimeout(relayoutFloating, 250));
+        window.visualViewport?.addEventListener('resize', relayoutFloating);
     }
 }
 
