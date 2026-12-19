@@ -805,7 +805,9 @@ const state = {
     qrObserver: null,
     qrSyncing: false,
     windowResizeBound: false,
-    floatingLyricsPointerHandler: null,
+    floatingLyricsCleanup: null,
+    floatingLyricsPeekTimer: null,
+    floatingLyricsSuppressPeekUntil: 0,
 };
 
 function initializeSettings() {
@@ -2825,8 +2827,12 @@ function syncFloatingLyricsLockState(targetNode = element('nmcnativeFloatingLyri
     const locked = floatingLyricsLocked();
     targetNode.classList.toggle('nmcnative-float-locked', locked);
     targetNode.dataset.locked = String(locked);
+    if (state.floatingLyricsPeekTimer) {
+        window.clearTimeout(state.floatingLyricsPeekTimer);
+        state.floatingLyricsPeekTimer = null;
+    }
     if (locked) {
-        targetNode.classList.remove('nmcnative-float-dragging', 'nmcnative-float-expanded');
+        targetNode.classList.remove('nmcnative-float-dragging', 'nmcnative-float-expanded', 'nmcnative-float-peek-unlock');
         targetNode.title = '';
     } else {
         targetNode.classList.remove('nmcnative-float-peek-unlock');
@@ -2873,9 +2879,9 @@ function ensureFloatingLyrics() {
             <button type="button" class="nmcnative-float-btn" data-float-action="close" title="关闭悬浮歌词" aria-label="关闭悬浮歌词"><i class="fa-solid fa-xmark"></i></button>
         </div>
         <div class="nmcnative-float-unlock-wrap">
-            <button type="button" class="nmcnative-float-unlock-btn" data-float-action="unlock" title="解锁悬浮歌词（恢复拖动）" aria-label="解锁悬浮歌词">
-                <i class="fa-solid fa-lock" aria-hidden="true"></i>
-                <span>已锁定 · 解锁</span>
+            <button type="button" class="nmcnative-float-unlock-btn" data-float-action="unlock" title="点击解锁悬浮歌词" aria-label="解锁悬浮歌词">
+                <span class="nmcnative-float-unlock-badge" aria-hidden="true"><i class="fa-solid fa-lock"></i></span>
+                <span>点击解锁</span>
             </button>
         </div>
         <p class="nmcnative-float-line"></p>
@@ -2895,12 +2901,20 @@ function floatingViewportSize() {
     return { width, height };
 }
 
+function syncFloatingLyricsBarSide(node) {
+    if (!node || node.hidden) {
+        return;
+    }
+    const rect = node.getBoundingClientRect();
+    node.classList.toggle('nmcnative-float-bar-below', rect.height > 0 && rect.top < 50);
+}
+
 function applyFloatingLyricsPosition(node) {
     const position = extension_settings[EXTENSION_KEY]?.floatingLyricsPosition;
     if (!position) {
         node.style.left = '';
         node.style.top = '';
-        node.classList.remove('nmcnative-float-placed');
+        node.classList.remove('nmcnative-float-placed', 'nmcnative-float-bar-below');
         return;
     }
     const viewport = floatingViewportSize();
@@ -2909,6 +2923,7 @@ function applyFloatingLyricsPosition(node) {
     node.style.left = `${Math.min(Math.max(0, position.x), maxX)}px`;
     node.style.top = `${Math.min(Math.max(0, position.y), maxY)}px`;
     node.classList.add('nmcnative-float-placed');
+    syncFloatingLyricsBarSide(node);
 }
 
 function bindFloatingLyrics(node) {
@@ -3026,35 +3041,205 @@ function bindFloatingLyrics(node) {
             setFloatingLyricsExpanded(node, !node.classList.contains('nmcnative-float-expanded'));
         }
     });
-    document.addEventListener('pointerdown', event => {
+    node.addEventListener('pointerenter', () => {
+        if (!floatingLyricsLocked()) {
+            syncFloatingLyricsBarSide(node);
+        }
+    });
+    const unlockBtn = node.querySelector('.nmcnative-float-unlock-btn');
+    const unlockIcon = unlockBtn?.querySelector('i');
+    let leaveHideTimer = null;
+    const clearLeaveHideTimer = () => {
+        if (leaveHideTimer) {
+            window.clearTimeout(leaveHideTimer);
+            leaveHideTimer = null;
+        }
+    };
+    const clearPeekTimer = () => {
+        if (state.floatingLyricsPeekTimer) {
+            window.clearTimeout(state.floatingLyricsPeekTimer);
+            state.floatingLyricsPeekTimer = null;
+        }
+    };
+    const hidePeekUnlock = () => {
+        clearPeekTimer();
+        clearLeaveHideTimer();
+        if (unlockIcon) {
+            unlockIcon.className = 'fa-solid fa-lock';
+        }
+        node.classList.remove('nmcnative-float-peek-unlock');
+    };
+    const showPeekUnlock = (durationMs = 1800) => {
+        if (node.hidden || !floatingLyricsLocked()) {
+            hidePeekUnlock();
+            return;
+        }
+        clearLeaveHideTimer();
+        syncFloatingLyricsBarSide(node);
+        node.classList.add('nmcnative-float-peek-unlock');
+        clearPeekTimer();
+        state.floatingLyricsPeekTimer = window.setTimeout(() => {
+            state.floatingLyricsPeekTimer = null;
+            if (unlockBtn?.matches?.(':hover')) {
+                return;
+            }
+            if (unlockIcon) {
+                unlockIcon.className = 'fa-solid fa-lock';
+            }
+            node.classList.remove('nmcnative-float-peek-unlock');
+        }, durationMs);
+    };
+    unlockBtn?.addEventListener('pointerenter', () => {
+        if (floatingLyricsLocked()) {
+            clearPeekTimer();
+            clearLeaveHideTimer();
+            if (unlockIcon) {
+                unlockIcon.className = 'fa-solid fa-lock-open';
+            }
+            node.classList.add('nmcnative-float-peek-unlock');
+        }
+    });
+    unlockBtn?.addEventListener('pointerleave', () => {
+        if (unlockIcon) {
+            unlockIcon.className = 'fa-solid fa-lock';
+        }
+        if (floatingLyricsLocked() && node.classList.contains('nmcnative-float-peek-unlock')) {
+            showPeekUnlock(360);
+        }
+    });
+
+    if (state.floatingLyricsCleanup) {
+        state.floatingLyricsCleanup();
+        state.floatingLyricsCleanup = null;
+    }
+
+    const isPointInsideLyrics = (clientX, clientY, pad = 4) => {
+        const rect = node.getBoundingClientRect();
+        return rect.width > 0
+            && rect.height > 0
+            && clientX >= rect.left - pad
+            && clientX <= rect.right + pad
+            && clientY >= rect.top - pad
+            && clientY <= rect.bottom + pad;
+    };
+    const isPointNearUnlockBtn = (clientX, clientY, pad = 14) => {
+        if (!unlockBtn || !node.classList.contains('nmcnative-float-peek-unlock')) {
+            return false;
+        }
+        const rect = unlockBtn.getBoundingClientRect();
+        return rect.width > 0
+            && rect.height > 0
+            && clientX >= rect.left - pad
+            && clientX <= rect.right + pad
+            && clientY >= rect.top - pad
+            && clientY <= rect.bottom + pad;
+    };
+
+    const onDocumentPointerDown = event => {
         if (!node.hidden && node.classList.contains('nmcnative-float-expanded') && !node.contains(event.target)) {
             setFloatingLyricsExpanded(node, false);
         }
-    });
-    if (state.floatingLyricsPointerHandler) {
-        window.removeEventListener('pointermove', state.floatingLyricsPointerHandler);
-    }
-    state.floatingLyricsPointerHandler = event => {
+        if (!node.hidden && node.classList.contains('nmcnative-float-peek-unlock') && !unlockBtn?.contains(event.target)) {
+            hidePeekUnlock();
+        }
+    };
+
+    const onWindowPointerMove = event => {
+        if (event.pointerType === 'touch') {
+            return;
+        }
         if (node.hidden || !floatingLyricsLocked()) {
             if (node.classList.contains('nmcnative-float-peek-unlock')) {
-                node.classList.remove('nmcnative-float-peek-unlock');
+                hidePeekUnlock();
             }
             return;
         }
-        const rect = node.getBoundingClientRect();
-        const pad = 6;
-        const inside = event.clientX >= rect.left - pad
-            && event.clientX <= rect.right + pad
-            && event.clientY >= rect.top - pad
-            && event.clientY <= rect.bottom + pad;
-        node.classList.toggle('nmcnative-float-peek-unlock', inside);
+        if (performance.now() < state.floatingLyricsSuppressPeekUntil) {
+            return;
+        }
+        if (isPointInsideLyrics(event.clientX, event.clientY, 4) || isPointNearUnlockBtn(event.clientX, event.clientY, 14)) {
+            clearLeaveHideTimer();
+            if (!unlockBtn?.matches?.(':hover')) {
+                showPeekUnlock(1800);
+            }
+        } else if (node.classList.contains('nmcnative-float-peek-unlock') && !unlockBtn?.matches?.(':hover') && !leaveHideTimer) {
+            leaveHideTimer = window.setTimeout(() => {
+                leaveHideTimer = null;
+                if (!unlockBtn?.matches?.(':hover')) {
+                    hidePeekUnlock();
+                }
+            }, 220);
+        }
     };
-    window.addEventListener('pointermove', state.floatingLyricsPointerHandler, { passive: true });
-    window.addEventListener('resize', () => {
+
+    let touchTapCandidate = null;
+    const onWindowTouchDown = event => {
+        if (event.pointerType !== 'touch' || node.hidden || !floatingLyricsLocked()) {
+            touchTapCandidate = null;
+            return;
+        }
+        if (unlockBtn?.contains(event.target)) {
+            touchTapCandidate = null;
+            return;
+        }
+        if (event.target?.closest?.('input, textarea, select, button, a, label, summary, [role="button"], [contenteditable="true"]')) {
+            touchTapCandidate = null;
+            return;
+        }
+        if (!isPointInsideLyrics(event.clientX, event.clientY, 6)) {
+            touchTapCandidate = null;
+            return;
+        }
+        touchTapCandidate = {
+            id: event.pointerId,
+            x: event.clientX,
+            y: event.clientY,
+            time: performance.now(),
+        };
+    };
+    const onWindowTouchUp = event => {
+        if (!touchTapCandidate || event.pointerId !== touchTapCandidate.id) {
+            return;
+        }
+        const start = touchTapCandidate;
+        touchTapCandidate = null;
+        if (node.hidden || !floatingLyricsLocked()) {
+            return;
+        }
+        const now = performance.now();
+        if (now - start.time > 300 || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 12) {
+            return;
+        }
+        showPeekUnlock(2800);
+    };
+    const onWindowLeaveOrBlur = () => {
+        touchTapCandidate = null;
+        hidePeekUnlock();
+    };
+    const onWindowResize = () => {
         if (!node.hidden) {
             applyFloatingLyricsPosition(node);
         }
-    });
+    };
+
+    document.addEventListener('pointerdown', onDocumentPointerDown);
+    window.addEventListener('pointermove', onWindowPointerMove, { passive: true });
+    window.addEventListener('pointerdown', onWindowTouchDown, { passive: true });
+    window.addEventListener('pointerup', onWindowTouchUp, { passive: true });
+    document.addEventListener('mouseleave', onWindowLeaveOrBlur);
+    window.addEventListener('blur', onWindowLeaveOrBlur);
+    window.addEventListener('resize', onWindowResize);
+    state.floatingLyricsCleanup = () => {
+        clearPeekTimer();
+        clearLeaveHideTimer();
+        document.removeEventListener('pointerdown', onDocumentPointerDown);
+        window.removeEventListener('pointermove', onWindowPointerMove);
+        window.removeEventListener('pointerdown', onWindowTouchDown);
+        window.removeEventListener('pointerup', onWindowTouchUp);
+        document.removeEventListener('mouseleave', onWindowLeaveOrBlur);
+        window.removeEventListener('blur', onWindowLeaveOrBlur);
+        window.removeEventListener('resize', onWindowResize);
+    };
 }
 
 function setFloatingLyricsExpanded(node, expanded) {
@@ -3187,6 +3372,7 @@ function setFloatingLyrics(enabled) {
 function setFloatingLyricsLocked(locked, { notify = false } = {}) {
     const nextLocked = Boolean(locked);
     extension_settings[EXTENSION_KEY].floatingLyricsLocked = nextLocked;
+    state.floatingLyricsSuppressPeekUntil = nextLocked ? performance.now() + 650 : 0;
     saveSettingsDebounced();
     updateLyricOptionControls();
     renderFloatingLyricsStyleControls();
@@ -3194,7 +3380,7 @@ function setFloatingLyricsLocked(locked, { notify = false } = {}) {
     if (notify) {
         setMessage(
             nextLocked
-                ? '悬浮歌词已锁定位置（点击穿透底板；鼠标移到歌词右上角可点「解锁」）。'
+                ? '悬浮歌词已锁定（平时完全隐藏按钮；电脑移到歌词上 / 手机轻点歌词即可唤出「点击解锁」）。'
                 : '悬浮歌词已解锁，按住歌词任意位置即可挪动。',
             'info',
         );
@@ -8741,7 +8927,7 @@ function injectStyles() {
             z-index: 9999;
             -webkit-touch-callout: none;
             width: min(var(--nmc-fl-width, 420px), calc(100vw - 28px));
-            padding: 10px 16px 12px;
+            padding: 13px 18px 14px;
             border-radius: 20px;
             border: 1px solid var(--nmc-fl-border, rgba(15, 23, 42, .08));
             background: var(--nmc-fl-bg, rgba(255, 255, 255, .88));
@@ -8776,112 +8962,191 @@ function injectStyles() {
         .nmcnative-floating-lyrics .nmcnative-float-unlock-wrap {
             display: none;
             position: absolute;
-            top: 6px;
-            right: 8px;
-            z-index: 2;
+            left: 50%;
+            bottom: calc(100% + 7px);
+            top: auto;
+            transform: translateX(-50%);
+            z-index: 5;
             pointer-events: none;
+        }
+        .nmcnative-floating-lyrics.nmcnative-float-bar-below .nmcnative-float-unlock-wrap {
+            bottom: auto;
+            top: calc(100% + 7px);
         }
         .nmcnative-floating-lyrics.nmcnative-float-locked .nmcnative-float-unlock-wrap {
             display: block;
         }
         .nmcnative-floating-lyrics .nmcnative-float-unlock-btn {
             appearance: none;
-            height: 24px;
-            padding: 0 9px;
+            height: 32px;
+            padding: 0 12px 0 6px;
             border-radius: 999px;
-            border: 1px solid rgba(255, 255, 255, .18);
-            background: rgba(24, 24, 30, .78);
-            backdrop-filter: blur(14px);
-            -webkit-backdrop-filter: blur(14px);
-            box-shadow: 0 6px 16px rgba(0, 0, 0, .24);
-            color: #f5f5f7;
+            border: 1px solid rgba(250, 35, 59, .22);
+            background: rgba(255, 255, 255, .94);
+            backdrop-filter: blur(22px) saturate(180%);
+            -webkit-backdrop-filter: blur(22px) saturate(180%);
+            box-shadow: 0 10px 26px -6px rgba(15, 23, 42, .20), 0 2px 6px rgba(250, 35, 59, .08);
+            color: #1d1d1f;
             font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
-            font-size: .68rem;
+            font-size: .74rem;
             font-weight: 600;
+            white-space: nowrap;
             display: inline-flex;
             align-items: center;
-            gap: 5px;
+            gap: 6px;
             cursor: pointer;
             opacity: 0;
+            visibility: hidden;
             pointer-events: none;
-            transform: translateY(-2px);
-            transition: opacity .16s ease, transform .16s ease, background .15s ease;
+            transform: translateY(4px) scale(.95);
+            transition: opacity .18s ease, visibility .18s ease, transform .18s cubic-bezier(.22, 1, .36, 1), background .15s ease, color .15s ease, border-color .15s ease;
+        }
+        .nmcnative-floating-lyrics.nmcnative-float-bar-below .nmcnative-float-unlock-btn {
+            transform: translateY(-4px) scale(.95);
+        }
+        .nmcnative-floating-lyrics .nmcnative-float-unlock-badge {
+            width: 20px;
+            height: 20px;
+            border-radius: 50%;
+            background: rgba(250, 35, 59, .13);
+            color: #fa233b;
+            font-size: .64rem;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            transition: background .15s ease, color .15s ease;
+        }
+        .nmcnative-floating-lyrics[data-nmc-theme="dark"] .nmcnative-float-unlock-btn {
+            background: rgba(30, 30, 36, .92);
+            border-color: rgba(255, 55, 95, .30);
+            box-shadow: 0 12px 28px -6px rgba(0, 0, 0, .46), 0 2px 6px rgba(0, 0, 0, .2);
+            color: #f5f5f7;
+        }
+        .nmcnative-floating-lyrics[data-nmc-theme="dark"] .nmcnative-float-unlock-badge {
+            background: rgba(255, 55, 95, .20);
+            color: #ff4d6d;
         }
         .nmcnative-floating-lyrics.nmcnative-float-locked.nmcnative-float-peek-unlock .nmcnative-float-unlock-btn {
             opacity: 1;
+            visibility: visible;
             pointer-events: auto;
-            transform: translateY(0);
+            transform: translateY(0) scale(1);
         }
-        .nmcnative-floating-lyrics .nmcnative-float-unlock-btn:hover {
-            background: rgba(250, 35, 59, .88);
-            border-color: rgba(255, 255, 255, .28);
+        .nmcnative-floating-lyrics.nmcnative-float-locked .nmcnative-float-unlock-btn:hover,
+        .nmcnative-floating-lyrics.nmcnative-float-locked .nmcnative-float-unlock-btn:active {
+            background: #fa233b;
+            border-color: #fa233b;
+            color: #ffffff;
+            transform: translateY(0) scale(1.03);
+        }
+        .nmcnative-floating-lyrics.nmcnative-float-locked .nmcnative-float-unlock-btn:hover .nmcnative-float-unlock-badge,
+        .nmcnative-floating-lyrics.nmcnative-float-locked .nmcnative-float-unlock-btn:active .nmcnative-float-unlock-badge {
+            background: rgba(255, 255, 255, .22);
             color: #ffffff;
         }
-        @media (hover: none) {
-            .nmcnative-floating-lyrics.nmcnative-float-locked .nmcnative-float-unlock-btn {
-                opacity: .55;
-                pointer-events: auto;
-                transform: none;
+        @media (max-width: 1000px) {
+            .nmcnative-floating-lyrics .nmcnative-float-unlock-btn {
+                height: 36px;
+                padding: 0 14px 0 7px;
+                font-size: .78rem;
+            }
+            .nmcnative-floating-lyrics .nmcnative-float-unlock-badge {
+                width: 22px;
+                height: 22px;
+                font-size: .68rem;
             }
         }
         .nmcnative-floating-lyrics .nmcnative-float-bar {
+            position: absolute;
+            left: 50%;
+            bottom: calc(100% + 7px);
+            top: auto;
+            transform: translateX(-50%) translateY(4px) scale(.97);
+            z-index: 4;
             display: flex;
             align-items: center;
-            justify-content: var(--nmc-fl-bar-justify, center);
-            gap: 5px;
-            margin-bottom: 5px;
+            justify-content: center;
+            gap: 3px;
+            width: max-content;
+            max-width: min(380px, calc(100vw - 28px));
+            padding: 4px 10px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, .90);
+            border: 1px solid rgba(15, 23, 42, .08);
+            box-shadow: 0 10px 26px -6px rgba(15, 23, 42, .16), 0 2px 6px rgba(15, 23, 42, .05);
+            backdrop-filter: blur(22px) saturate(180%);
+            -webkit-backdrop-filter: blur(22px) saturate(180%);
             cursor: grab;
-            opacity: .72;
-            transition: opacity .18s ease, background .18s ease;
+            opacity: 0;
+            visibility: hidden;
+            pointer-events: none;
+            transition: opacity .18s ease, visibility .18s ease, transform .18s cubic-bezier(.22, 1, .36, 1), background .18s ease;
         }
-        .nmcnative-floating-lyrics:hover .nmcnative-float-bar,
+        .nmcnative-floating-lyrics .nmcnative-float-bar::after {
+            content: "";
+            position: absolute;
+            left: -6px;
+            right: -6px;
+            top: -6px;
+            bottom: -12px;
+            z-index: -1;
+        }
+        .nmcnative-floating-lyrics.nmcnative-float-bar-below .nmcnative-float-bar {
+            bottom: auto;
+            top: calc(100% + 7px);
+            transform: translateX(-50%) translateY(-4px) scale(.97);
+        }
+        .nmcnative-floating-lyrics.nmcnative-float-bar-below .nmcnative-float-bar::after {
+            top: -12px;
+            bottom: -6px;
+        }
+        .nmcnative-floating-lyrics[data-nmc-theme="dark"] .nmcnative-float-bar {
+            background: rgba(30, 30, 36, .88);
+            border-color: rgba(255, 255, 255, .12);
+            box-shadow: 0 12px 28px -6px rgba(0, 0, 0, .42), 0 2px 6px rgba(0, 0, 0, .2);
+        }
+        @media (hover: hover) {
+            .nmcnative-floating-lyrics:hover .nmcnative-float-bar {
+                opacity: 1;
+                visibility: visible;
+                pointer-events: auto;
+                transform: translateX(-50%) translateY(0) scale(1);
+            }
+        }
         .nmcnative-floating-lyrics.nmcnative-float-expanded .nmcnative-float-bar,
         .nmcnative-floating-lyrics.nmcnative-float-dragging .nmcnative-float-bar {
             opacity: 1;
-        }
-        @media (hover: hover) {
-            .nmcnative-floating-lyrics[data-transparent="true"]:not(:hover):not(.nmcnative-float-expanded):not(.nmcnative-float-dragging) .nmcnative-float-bar {
-                opacity: 0;
-            }
-        }
-        .nmcnative-floating-lyrics[data-transparent="true"]:hover .nmcnative-float-bar,
-        .nmcnative-floating-lyrics[data-transparent="true"].nmcnative-float-expanded .nmcnative-float-bar,
-        .nmcnative-floating-lyrics[data-transparent="true"].nmcnative-float-dragging .nmcnative-float-bar {
-            width: fit-content;
-            max-width: 100%;
-            margin-left: auto;
-            margin-right: auto;
-            padding: 3px 10px;
-            border-radius: 999px;
-            background: rgba(22, 24, 30, .74);
-            backdrop-filter: blur(14px);
-            -webkit-backdrop-filter: blur(14px);
-            border: 1px solid rgba(255, 255, 255, .14);
+            visibility: visible;
+            pointer-events: auto;
+            transform: translateX(-50%) translateY(0) scale(1);
         }
         .nmcnative-floating-lyrics .nmcnative-float-grip {
-            font-size: .66rem;
-            color: var(--nmc-fl-sub, #86868b);
+            font-size: .62rem;
+            color: rgba(60, 60, 67, .52);
             display: inline-flex;
             align-items: center;
+            margin-right: 2px;
         }
         .nmcnative-floating-lyrics .nmcnative-float-song {
-            max-width: 210px;
+            max-width: 156px;
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
-            font-size: .69rem;
+            font-size: .68rem;
             font-weight: 500;
-            color: var(--nmc-fl-sub, #86868b);
+            color: rgba(60, 60, 67, .74);
+            margin-right: 3px;
         }
         .nmcnative-floating-lyrics .nmcnative-float-btn {
             appearance: none;
-            width: 22px;
-            height: 22px;
+            width: 24px;
+            height: 24px;
             padding: 0;
             border: 0;
             border-radius: 999px;
             background: transparent;
-            color: var(--nmc-fl-btn-color, #6e6e73);
+            color: rgba(29, 29, 31, .76);
             font-size: .68rem;
             display: inline-flex;
             align-items: center;
@@ -8890,22 +9155,20 @@ function injectStyles() {
             transition: background .15s ease, color .15s ease;
         }
         .nmcnative-floating-lyrics .nmcnative-float-btn:hover {
-            background: var(--nmc-fl-btn-hover-bg, rgba(0, 0, 0, .07));
-            color: var(--nmc-fl-btn-hover-fg, #1d1d1f);
+            background: rgba(15, 23, 42, .07);
+            color: #1d1d1f;
         }
-        .nmcnative-floating-lyrics[data-transparent="true"]:hover .nmcnative-float-grip,
-        .nmcnative-floating-lyrics[data-transparent="true"]:hover .nmcnative-float-song,
-        .nmcnative-floating-lyrics[data-transparent="true"].nmcnative-float-expanded .nmcnative-float-grip,
-        .nmcnative-floating-lyrics[data-transparent="true"].nmcnative-float-expanded .nmcnative-float-song {
-            color: rgba(245, 245, 247, .85);
+        .nmcnative-floating-lyrics[data-nmc-theme="dark"] .nmcnative-float-grip {
+            color: rgba(235, 235, 245, .46);
         }
-        .nmcnative-floating-lyrics[data-transparent="true"]:hover .nmcnative-float-btn,
-        .nmcnative-floating-lyrics[data-transparent="true"].nmcnative-float-expanded .nmcnative-float-btn {
-            color: rgba(245, 245, 247, .88);
+        .nmcnative-floating-lyrics[data-nmc-theme="dark"] .nmcnative-float-song {
+            color: rgba(235, 235, 245, .74);
         }
-        .nmcnative-floating-lyrics[data-transparent="true"]:hover .nmcnative-float-btn:hover,
-        .nmcnative-floating-lyrics[data-transparent="true"].nmcnative-float-expanded .nmcnative-float-btn:hover {
-            background: rgba(255, 255, 255, .16);
+        .nmcnative-floating-lyrics[data-nmc-theme="dark"] .nmcnative-float-btn {
+            color: rgba(245, 245, 247, .82);
+        }
+        .nmcnative-floating-lyrics[data-nmc-theme="dark"] .nmcnative-float-btn:hover {
+            background: rgba(255, 255, 255, .14);
             color: #ffffff;
         }
 
@@ -10111,9 +10374,9 @@ function cleanupExternalEntries() {
         state.qrObserver.disconnect();
         state.qrObserver = null;
     }
-    if (state.floatingLyricsPointerHandler) {
-        window.removeEventListener('pointermove', state.floatingLyricsPointerHandler);
-        state.floatingLyricsPointerHandler = null;
+    if (state.floatingLyricsCleanup) {
+        state.floatingLyricsCleanup();
+        state.floatingLyricsCleanup = null;
     }
     element('nmcnativeQrEntryBtn')?.remove();
     element('nmcnativeQrFallbackBar')?.remove();

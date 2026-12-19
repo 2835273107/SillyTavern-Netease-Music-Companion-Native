@@ -1,6 +1,6 @@
 {
   "name": "sillytavern-netease-music-companion-native",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "description": "Independent SillyTavern Netease Music Companion with a bundled native Listen Together service.",
   "type": "module",
   "main": "index.js",

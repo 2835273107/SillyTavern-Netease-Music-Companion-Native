@@ -140,4 +140,9 @@ test('places quick playlist drawer button next to play controls, auto-plays play
     assert.match(frontend, /data-float-action="lock"/);
     assert.match(frontend, /data-float-action="unlock"/);
     assert.match(frontend, /\.nmcnative-floating-lyrics\.nmcnative-float-locked\s*\{[\s\S]*?pointer-events:\s*none;/);
+    assert.match(frontend, /showPeekUnlock\(/);
+    assert.doesNotMatch(
+        frontend,
+        /@media\s*\(\s*hover:\s*none\s*\)\s*\{\s*\.nmcnative-floating-lyrics\.nmcnative-float-locked\s+\.nmcnative-float-unlock-btn/,
+    );
 });
