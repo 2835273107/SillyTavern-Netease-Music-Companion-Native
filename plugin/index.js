@@ -45,6 +45,28 @@ let apiStartedByPlugin = false;
 let apiLastError = '';
 let apiStderrTail = '';
 
+// In-memory ring buffer shown in the plugin's "运行日志" window. Messages are
+// the same sanitized texts already printed to the console (never cookies,
+// request bodies or upstream payloads).
+const BACKEND_LOG_LIMIT = 200;
+const backendLogs = [];
+let backendLogSeq = 0;
+
+export function pluginLog(level, message) {
+    const text = String(message ?? '').slice(0, 1000);
+    backendLogSeq += 1;
+    backendLogs.push({ id: backendLogSeq, time: Date.now(), level, message: text });
+    if (backendLogs.length > BACKEND_LOG_LIMIT) {
+        backendLogs.splice(0, backendLogs.length - BACKEND_LOG_LIMIT);
+    }
+    const line = `[netease-music-native] ${text}`;
+    if (level === 'error' || level === 'warning') {
+        console.warn(line);
+    } else {
+        console.log(line);
+    }
+}
+
 class PublicError extends Error {
     constructor(message, status = 400) {
         super(message);
@@ -513,7 +535,7 @@ async function ensureNeteaseApiService() {
             if (code !== 0 && code !== null) {
                 const reason = cleanText(apiStderrTail.trim().split(/\r?\n/).filter(Boolean).slice(-3).join(' | '), 400);
                 apiLastError = `NeteaseCloudMusicApi 已退出（代码 ${code}）${reason ? `：${reason}` : ''}`;
-                console.warn(`[netease-music-native] ${apiLastError}`);
+                pluginLog('error', apiLastError);
             }
         });
         const timeoutMs = Math.max(3000, Math.min(60000, Number(apiSettings.startupTimeoutMs) || 30000));
@@ -1668,8 +1690,9 @@ export async function searchSongsResilient(keyword, limit, cookie) {
             emptyResult ||= songs;
         } catch (error) {
             lastError = error;
-            console.warn(
-                `[netease-music-native] 搜索 ${attempt.endpoint}${attempt.params.crypto ? ` (${attempt.params.crypto})` : ''}${attempt.withCookie ? '' : ' (匿名)'} 失败，尝试下一种方式: ${error?.message || error}`,
+            pluginLog(
+                'warning',
+                `搜索 ${attempt.endpoint}${attempt.params.crypto ? ` (${attempt.params.crypto})` : ''}${attempt.withCookie ? '' : ' (匿名)'} 失败，尝试下一种方式: ${error?.message || error}`,
             );
         }
     }
@@ -1901,7 +1924,7 @@ function wrapRoute(handler) {
                 ? error.message
                 : '插件处理请求失败';
             // Never print cookies, query strings, request bodies, or upstream payloads.
-            console.warn(`[netease-music-native] ${request.method} ${request.path}: ${message}`);
+            pluginLog(status >= 500 ? 'error' : 'warning', `${request.method} ${request.path}: ${message}`);
             response.status(status).json({ error: message });
         });
     };
@@ -1920,8 +1943,12 @@ export async function init(router) {
         process.once('SIGTERM', stopServices);
     }
     if (settings.neteaseApi?.autoStart) {
-        void ensureNeteaseApiService().catch(error => {
-            console.warn('[netease-music-native] NeteaseCloudMusicApi auto-start failed:', error?.message || 'unknown error');
+        void ensureNeteaseApiService().then(result => {
+            if (result?.ready) {
+                pluginLog('info', `NeteaseCloudMusicApi 已就绪（${getApiBase()}${result.external ? '，使用已在运行的实例' : '，由插件启动'}）`);
+            }
+        }).catch(error => {
+            pluginLog('error', `NeteaseCloudMusicApi 自动启动失败：${error?.message || 'unknown error'}`);
         });
     }
     if (
@@ -1929,9 +1956,22 @@ export async function init(router) {
         && settings.togetherNative?.autoStart
     ) {
         ensureNativeService().catch(error => {
-            console.warn('[netease-music-native] native service auto-start failed:', error?.message || 'unknown error');
+            pluginLog('error', `一起听原生服务自动启动失败：${error?.message || 'unknown error'}`);
         });
     }
+
+    router.get('/logs', (request, response) => {
+        const since = Number(request.query?.since) || 0;
+        response.json({
+            logs: backendLogs.filter(entry => entry.id > since),
+            latestId: backendLogSeq,
+        });
+    });
+
+    router.post('/logs/clear', (request, response) => {
+        backendLogs.length = 0;
+        response.json({ ok: true, latestId: backendLogSeq });
+    });
 
     router.get('/accounts', wrapRoute(async (request, response) => {
         const requestedId = extractRequestedAccountId(request);

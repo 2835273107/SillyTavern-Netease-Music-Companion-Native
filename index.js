@@ -1070,7 +1070,12 @@ function pluginRoots() {
 function applyUiTheme(theme, { persist = true } = {}) {
     const selected = theme === 'dark' ? 'dark' : 'light';
     const isDark = selected === 'dark';
-    for (const node of [...pluginRoots(), element('nmcnativeFloatingLyricsPanel')].filter(Boolean)) {
+    for (const node of [
+        ...pluginRoots(),
+        element('nmcnativeFloatingLyricsPanel'),
+        element('nmcnativeLogWindow'),
+        element('nmcnativeJsonRetryDialog'),
+    ].filter(Boolean)) {
         node.dataset.nmcTheme = selected;
     }
     const toggle = element('nmcnativeThemeToggle');
@@ -1190,12 +1195,332 @@ function setText(id, text) {
 
 function setMessage(text, kind = 'info') {
     const node = element('nmcnativeOperationStatus');
+    if (kind === 'error' || kind === 'warning') {
+        logEvent(kind, '操作', text);
+    }
     if (!node) {
         return;
     }
     node.replaceChildren();
     node.className = `nmcnative-message nmcnative-message-${kind}`;
     node.textContent = text || '';
+}
+
+/* ---------- 运行日志 ---------- */
+
+const PLUGIN_LOG_LIMIT = 300;
+const LOG_LEVEL_LABELS = { error: '错误', warning: '警告', success: '成功', info: '信息' };
+const pluginLogEntries = [];
+let pluginLogSeq = 0;
+let pluginLogUnread = 0;
+let backendLogCursor = 0;
+let logWindowFilter = 'all';
+
+function logEvent(level, source, message, detail = '') {
+    const text = String(message ?? '').trim();
+    if (!text) {
+        return;
+    }
+    const normalizedLevel = LOG_LEVEL_LABELS[level] ? level : 'info';
+    const now = Date.now();
+    const last = pluginLogEntries.at(-1);
+    if (
+        last
+        && last.level === normalizedLevel
+        && last.source === source
+        && last.message === text
+        && !detail
+        && now - last.time < 5000
+    ) {
+        last.count += 1;
+        last.time = now;
+    } else {
+        pluginLogSeq += 1;
+        pluginLogEntries.push({
+            id: pluginLogSeq,
+            time: now,
+            level: normalizedLevel,
+            source: String(source || '插件'),
+            message: text,
+            detail: String(detail ?? '').slice(0, 8000),
+            count: 1,
+        });
+        if (pluginLogEntries.length > PLUGIN_LOG_LIMIT) {
+            pluginLogEntries.splice(0, pluginLogEntries.length - PLUGIN_LOG_LIMIT);
+        }
+    }
+    const logWindow = element('nmcnativeLogWindow');
+    if (logWindow && !logWindow.hidden) {
+        renderLogWindow();
+    } else if (normalizedLevel === 'error' || normalizedLevel === 'warning') {
+        pluginLogUnread += 1;
+    }
+    updateLogBadges();
+}
+
+function updateLogBadges() {
+    for (const badge of document.querySelectorAll('[data-nmcnative-log-badge]')) {
+        badge.textContent = pluginLogUnread > 99 ? '99+' : String(pluginLogUnread);
+        badge.hidden = pluginLogUnread === 0;
+    }
+}
+
+function formatLogTime(time) {
+    const date = new Date(time);
+    const pad = value => String(value).padStart(2, '0');
+    return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+async function pullBackendLogs() {
+    try {
+        const result = await api(`/logs?since=${backendLogCursor}`, { timeoutMs: 8000 });
+        const latestId = Number(result?.latestId) || 0;
+        if (latestId < backendLogCursor) {
+            backendLogCursor = 0;
+        }
+        for (const entry of Array.isArray(result?.logs) ? result.logs : []) {
+            backendLogCursor = Math.max(backendLogCursor, Number(entry.id) || 0);
+            pluginLogSeq += 1;
+            pluginLogEntries.push({
+                id: pluginLogSeq,
+                time: Number(entry.time) || Date.now(),
+                level: LOG_LEVEL_LABELS[entry.level] ? entry.level : 'info',
+                source: '后端',
+                message: String(entry.message || ''),
+                detail: '',
+                count: 1,
+            });
+        }
+        backendLogCursor = Math.max(backendLogCursor, latestId);
+        pluginLogEntries.sort((a, b) => a.time - b.time || a.id - b.id);
+        if (pluginLogEntries.length > PLUGIN_LOG_LIMIT) {
+            pluginLogEntries.splice(0, pluginLogEntries.length - PLUGIN_LOG_LIMIT);
+        }
+    } catch (error) {
+        logEvent('warning', '日志', `读取后端日志失败：${error?.message || error}`);
+    }
+}
+
+function ensureLogWindow() {
+    let overlay = element('nmcnativeLogWindow');
+    if (overlay) {
+        return overlay;
+    }
+    overlay = document.createElement('div');
+    overlay.id = 'nmcnativeLogWindow';
+    overlay.className = 'nmcnative-log-overlay';
+    overlay.hidden = true;
+    overlay.dataset.nmcTheme = extension_settings[EXTENSION_KEY]?.uiTheme === 'dark' ? 'dark' : 'light';
+    overlay.innerHTML = `
+        <div class="nmcnative-log-panel" role="dialog" aria-modal="true" aria-labelledby="nmcnativeLogTitle">
+            <div class="nmcnative-log-head">
+                <div class="nmcnative-log-title-wrap">
+                    <strong id="nmcnativeLogTitle">运行日志</strong>
+                    <span class="nmcnative-log-sub">出错时把这里复制给作者，能更快找到原因</span>
+                </div>
+                <button type="button" class="nmcnative-log-icon" data-log-action="close" title="关闭" aria-label="关闭"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+            </div>
+            <div class="nmcnative-log-tools">
+                <div class="nmcnative-log-filters" role="tablist">
+                    <button type="button" data-log-filter="all">全部</button>
+                    <button type="button" data-log-filter="problem">只看错误/警告</button>
+                </div>
+                <div class="nmcnative-log-actions">
+                    <button type="button" data-log-action="refresh"><i class="fa-solid fa-rotate" aria-hidden="true"></i>刷新</button>
+                    <button type="button" data-log-action="copy"><i class="fa-regular fa-copy" aria-hidden="true"></i>复制</button>
+                    <button type="button" data-log-action="clear"><i class="fa-regular fa-trash-can" aria-hidden="true"></i>清空</button>
+                </div>
+            </div>
+            <div class="nmcnative-log-list" id="nmcnativeLogList"></div>
+        </div>
+    `;
+    document.body.append(overlay);
+    overlay.addEventListener('click', async event => {
+        if (event.target === overlay) {
+            closeLogWindow();
+            return;
+        }
+        const filter = event.target.closest('[data-log-filter]')?.dataset.logFilter;
+        if (filter) {
+            logWindowFilter = filter;
+            renderLogWindow();
+            return;
+        }
+        const action = event.target.closest('[data-log-action]')?.dataset.logAction;
+        if (action === 'close') {
+            closeLogWindow();
+        } else if (action === 'refresh') {
+            await pullBackendLogs();
+            renderLogWindow();
+        } else if (action === 'copy') {
+            await copyLogsToClipboard();
+        } else if (action === 'clear') {
+            pluginLogEntries.length = 0;
+            pluginLogUnread = 0;
+            updateLogBadges();
+            await api('/logs/clear', { method: 'POST', body: {}, timeoutMs: 8000 }).catch(() => {});
+            renderLogWindow();
+        }
+    });
+    overlay.addEventListener('keydown', event => {
+        if (event.key === 'Escape') {
+            closeLogWindow();
+        }
+    });
+    return overlay;
+}
+
+function renderLogWindow() {
+    const list = element('nmcnativeLogList');
+    const overlay = element('nmcnativeLogWindow');
+    if (!list || !overlay) {
+        return;
+    }
+    for (const button of overlay.querySelectorAll('[data-log-filter]')) {
+        button.setAttribute('aria-pressed', String(button.dataset.logFilter === logWindowFilter));
+    }
+    const entries = pluginLogEntries
+        .filter(entry => logWindowFilter === 'all' || entry.level === 'error' || entry.level === 'warning')
+        .slice()
+        .reverse();
+    list.replaceChildren();
+    if (!entries.length) {
+        const empty = document.createElement('p');
+        empty.className = 'nmcnative-log-empty';
+        empty.textContent = logWindowFilter === 'all' ? '暂时没有日志。' : '没有错误或警告，一切正常。';
+        list.append(empty);
+        return;
+    }
+    for (const entry of entries) {
+        const row = document.createElement('div');
+        row.className = 'nmcnative-log-row';
+        row.dataset.level = entry.level;
+
+        const meta = document.createElement('div');
+        meta.className = 'nmcnative-log-meta';
+        const level = document.createElement('span');
+        level.className = 'nmcnative-log-level';
+        level.textContent = LOG_LEVEL_LABELS[entry.level];
+        const source = document.createElement('span');
+        source.className = 'nmcnative-log-source';
+        source.textContent = entry.source;
+        const time = document.createElement('span');
+        time.className = 'nmcnative-log-time';
+        time.textContent = `${formatLogTime(entry.time)}${entry.count > 1 ? ` ×${entry.count}` : ''}`;
+        meta.append(level, source, time);
+
+        const message = document.createElement('div');
+        message.className = 'nmcnative-log-message';
+        message.textContent = entry.message;
+        row.append(meta, message);
+
+        if (entry.detail) {
+            const details = document.createElement('details');
+            details.className = 'nmcnative-log-detail';
+            const summary = document.createElement('summary');
+            summary.textContent = 'AI 原始回复';
+            const pre = document.createElement('pre');
+            pre.textContent = entry.detail;
+            details.append(summary, pre);
+            row.append(details);
+        }
+        list.append(row);
+    }
+}
+
+async function openLogWindow() {
+    const overlay = ensureLogWindow();
+    overlay.dataset.nmcTheme = extension_settings[EXTENSION_KEY]?.uiTheme === 'dark' ? 'dark' : 'light';
+    overlay.hidden = false;
+    pluginLogUnread = 0;
+    updateLogBadges();
+    renderLogWindow();
+    overlay.querySelector('[data-log-action="close"]')?.focus();
+    await pullBackendLogs();
+    renderLogWindow();
+}
+
+function closeLogWindow() {
+    const overlay = element('nmcnativeLogWindow');
+    if (overlay) {
+        overlay.hidden = true;
+    }
+}
+
+async function copyLogsToClipboard() {
+    const text = pluginLogEntries.map(entry => {
+        const head = `[${new Date(entry.time).toLocaleString()}] [${LOG_LEVEL_LABELS[entry.level]}] [${entry.source}]${entry.count > 1 ? ` ×${entry.count}` : ''} ${entry.message}`;
+        return entry.detail ? `${head}\n  AI 原始回复：${entry.detail.replace(/\n/g, '\n  ')}` : head;
+    }).join('\n');
+    try {
+        await navigator.clipboard.writeText(text || '（没有日志）');
+        globalThis.toastr?.success?.('日志已复制到剪贴板');
+    } catch {
+        const area = document.createElement('textarea');
+        area.value = text;
+        document.body.append(area);
+        area.select();
+        document.execCommand('copy');
+        area.remove();
+        globalThis.toastr?.success?.('日志已复制到剪贴板');
+    }
+}
+
+// Ask the user whether to retry after an unusable (non-JSON) AI reply.
+function askJsonRetry({ label, reason, rawReply, attempt }) {
+    element('nmcnativeJsonRetryDialog')?.remove();
+    return new Promise(resolve => {
+        const overlay = document.createElement('div');
+        overlay.id = 'nmcnativeJsonRetryDialog';
+        overlay.className = 'nmcnative-log-overlay nmcnative-retry-overlay';
+        overlay.dataset.nmcTheme = extension_settings[EXTENSION_KEY]?.uiTheme === 'dark' ? 'dark' : 'light';
+        overlay.innerHTML = `
+            <div class="nmcnative-log-panel nmcnative-retry-panel" role="alertdialog" aria-modal="true" aria-labelledby="nmcnativeRetryTitle">
+                <div class="nmcnative-retry-icon" aria-hidden="true"><i class="fa-solid fa-triangle-exclamation"></i></div>
+                <strong id="nmcnativeRetryTitle" class="nmcnative-retry-title"></strong>
+                <p class="nmcnative-retry-reason"></p>
+                <details class="nmcnative-log-detail">
+                    <summary>查看 AI 原始回复</summary>
+                    <pre></pre>
+                </details>
+                <p class="nmcnative-retry-hint">重试会让 AI 重新生成一次（会额外消耗一次调用），并提醒它只输出 JSON。</p>
+                <div class="nmcnative-retry-actions">
+                    <button type="button" data-retry-action="logs" class="nmcnative-retry-ghost">查看日志</button>
+                    <span class="nmcnative-retry-spacer"></span>
+                    <button type="button" data-retry-action="cancel" class="nmcnative-retry-secondary">不用了</button>
+                    <button type="button" data-retry-action="retry" class="nmcnative-retry-primary">重试</button>
+                </div>
+            </div>
+        `;
+        overlay.querySelector('.nmcnative-retry-title').textContent = `「${label}」失败了${attempt > 1 ? `（已试 ${attempt} 次）` : ''}`;
+        overlay.querySelector('.nmcnative-retry-reason').textContent = reason;
+        overlay.querySelector('pre').textContent = String(rawReply || '（空）').slice(0, 4000);
+        document.body.append(overlay);
+
+        const finish = value => {
+            overlay.remove();
+            document.removeEventListener('keydown', onKey, true);
+            resolve(value);
+        };
+        const onKey = event => {
+            if (event.key === 'Escape') {
+                event.stopPropagation();
+                finish(false);
+            }
+        };
+        document.addEventListener('keydown', onKey, true);
+        overlay.addEventListener('click', event => {
+            const action = event.target.closest('[data-retry-action]')?.dataset.retryAction;
+            if (action === 'retry') {
+                finish(true);
+            } else if (action === 'cancel') {
+                finish(false);
+            } else if (action === 'logs') {
+                void openLogWindow();
+            }
+        });
+        overlay.querySelector('[data-retry-action="retry"]')?.focus();
+    });
 }
 
 function setConnectionState(text, kind = 'info') {
@@ -4253,7 +4578,14 @@ async function playNextPlayerSong({ automatic = false } = {}) {
                         candidates: JSON.stringify(candidates),
                     }),
                     { candidateGuard: false, task: 'autoNext' },
-                    { validate: value => value?.songId !== undefined && value?.songId !== null },
+                    {
+                        validate: value => value?.songId !== undefined && value?.songId !== null,
+                        expect: 'songId',
+                        label: '自动选下一首',
+                        // Runs unattended at the end of a song: never pop a dialog,
+                        // just log and fall back to the next song in order.
+                        askOnFailure: false,
+                    },
                 );
                 // Strictly match against queueCandidates (which excludes currentId) so
                 // a model echoing currentSong's ID can never replay the finished song in a loop.
@@ -6052,7 +6384,7 @@ function jsonReplyCandidates(text) {
     return { candidates: [...new Set(candidates.filter(Boolean))], withoutFence };
 }
 
-function parseJsonReply(text, { repairTruncated = false, validate = null } = {}) {
+function parseJsonReply(text, { repairTruncated = false, validate = null, expect = '' } = {}) {
     const { candidates, withoutFence } = jsonReplyCandidates(text);
     const accept = value => (
         value !== null
@@ -6090,7 +6422,45 @@ function parseJsonReply(text, { repairTruncated = false, validate = null } = {})
     if (firstParsed !== undefined && typeof validate !== 'function') {
         return firstParsed;
     }
-    throw new Error(`${activeCharacterName()} 返回的内容不是有效 JSON`);
+    const error = new Error(`${activeCharacterName()} 返回的内容不是有效 JSON`);
+    error.reason = diagnoseJsonReply(text, { parsedButInvalid: firstParsed !== undefined, expect });
+    error.rawReply = String(text ?? '');
+    throw error;
+}
+
+// Plain-language explanation of why a reply could not be used, shown to the user.
+function diagnoseJsonReply(text, { parsedButInvalid = false, expect = '' } = {}) {
+    const original = String(text ?? '');
+    if (!original.trim()) {
+        return 'AI 返回了空内容：可能被预设/内容过滤拦截，或者接口报错后没有输出。';
+    }
+    const raw = stripReasoningArtifacts(original);
+    if (!raw) {
+        return 'AI 只输出了思考过程（<thinking> 等），没有给出正式回答：多半是回复长度上限太小，思考把额度用完了。';
+    }
+    if (parsedButInvalid) {
+        return `JSON 能解析，但缺少需要的字段${expect ? `（应包含 ${expect}）` : ''}：AI 没有按要求的格式回答。`;
+    }
+    const withoutFence = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    const firstBracket = withoutFence.search(/[\[{｛［]/);
+    if (firstBracket < 0) {
+        return 'AI 用普通文字回答了，回复里没有任何 JSON（{ } 或 [ ]）：常见原因是预设或角色卡要求它一直保持角色扮演。';
+    }
+    const normalized = repairLooseJson(withoutFence.slice(firstBracket));
+    if (!extractFirstJsonValue(normalized)) {
+        return 'JSON 没写完就断了（括号没有闭合）：通常是回复长度上限太小，或模型中途被截断。可以在预设里调大回复长度后重试。';
+    }
+    try {
+        JSON.parse(extractFirstJsonValue(normalized));
+    } catch (parseError) {
+        const position = Number(/position (\d+)/i.exec(parseError?.message || '')?.[1]);
+        const sample = extractFirstJsonValue(normalized);
+        const near = Number.isFinite(position)
+            ? `，出错位置附近：“${sample.slice(Math.max(0, position - 20), position + 20).replace(/\s+/g, ' ')}”`
+            : '';
+        return `JSON 格式有错（${parseError?.message || '语法错误'}）${near}。`;
+    }
+    return 'JSON 结构和要求不一致，插件无法使用这次的回答。';
 }
 
 function characterWorldbookNames(character) {
@@ -6306,19 +6676,54 @@ async function quiet(prompt, {
 }
 
 // Structured generation for internal choices (keywords, picked song ids). Parse
-// leniently (repairs common LLM JSON mistakes and cut-off output), and if the
-// reply is still unusable ask once more with a strict format reminder.
-async function quietJson(prompt, options = {}, { validate = null } = {}) {
-    const parseOptions = { repairTruncated: true, validate };
-    const reply = await quiet(prompt, { ...options, structured: true });
-    try {
-        return parseJsonReply(reply, parseOptions);
-    } catch {
-        const retryReply = await quiet(
-            `${prompt}\n\n【格式提醒】上一次的输出无法解析。这一次只输出一个完整、合法的 JSON 对象：使用英文半角双引号和逗号，不要输出任何解释、动作描写或代码块标记。`,
+// leniently (repairs common LLM JSON mistakes and cut-off output). When the reply
+// is still unusable, log why and let the user decide whether to try again;
+// background tasks (askOnFailure: false) just log and give up.
+const JSON_FORMAT_REMINDER = '【格式提醒】上一次的输出无法解析。这一次只输出一个完整、合法的 JSON 对象：使用英文半角双引号和逗号，不要输出任何解释、动作描写或代码块标记。';
+
+async function quietJson(prompt, options = {}, {
+    validate = null,
+    expect = '',
+    label = 'AI 生成',
+    askOnFailure = true,
+} = {}) {
+    const parseOptions = { repairTruncated: true, validate, expect };
+    for (let attempt = 1; ; attempt += 1) {
+        const reply = await quiet(
+            attempt === 1 ? prompt : `${prompt}\n\n${JSON_FORMAT_REMINDER}`,
             { ...options, structured: true },
         );
-        return parseJsonReply(retryReply, parseOptions);
+        try {
+            const parsed = parseJsonReply(reply, parseOptions);
+            if (attempt > 1) {
+                logEvent('success', label, `第 ${attempt} 次生成解析成功`);
+            }
+            return parsed;
+        } catch (error) {
+            const reason = error?.reason || error?.message || '未知原因';
+            logEvent(
+                'error',
+                label,
+                `${activeCharacterName()} 返回的内容不是有效 JSON（第 ${attempt} 次）：${reason}`,
+                error?.rawReply ?? String(reply ?? ''),
+            );
+            if (!askOnFailure) {
+                throw error;
+            }
+            const retry = await askJsonRetry({
+                label,
+                reason,
+                rawReply: error?.rawReply ?? String(reply ?? ''),
+                attempt,
+            });
+            if (!retry) {
+                const cancelled = new Error(`${label}已取消：${reason}`);
+                cancelled.cancelled = true;
+                logEvent('info', label, '用户选择不再重试');
+                throw cancelled;
+            }
+            logEvent('info', label, `用户选择重试（第 ${attempt + 1} 次）`);
+        }
     }
 }
 
@@ -6329,7 +6734,7 @@ async function generatePersonaPlan({ withName = true } = {}) {
     const parsed = await quietJson(
         renderPrompt('personaPlan', { jsonShape: shape }),
         { task: 'playlist' },
-        { validate: value => Array.isArray(value?.keywords) },
+        { validate: value => Array.isArray(value?.keywords), expect: 'keywords 数组', label: '生成搜索关键词' },
     );
     const keywords = (Array.isArray(parsed.keywords) ? parsed.keywords : [])
         .map(value => String(value || '').trim())
@@ -6514,7 +6919,7 @@ async function chooseSongs(candidates, { existingPlaylistTracks = [] } = {}) {
     const parsed = await quietJson(
         renderPrompt('chooseSongs', { candidates: JSON.stringify(compact), existingSongs }),
         { task: 'playlist' },
-        { validate: value => Array.isArray(value?.selected) },
+        { validate: value => Array.isArray(value?.selected), expect: 'selected 数组', label: '挑选歌曲' },
     );
     const candidateIds = new Set(compact.map(song => song.id));
     const used = new Set();
@@ -9093,6 +9498,316 @@ function injectStyles() {
             cursor: pointer;
         }
 
+        /* Run Log Window & JSON Retry Dialog */
+        .nmcnative-log-badge {
+            min-width: 16px;
+            height: 16px;
+            padding: 0 4px;
+            border-radius: 999px;
+            background: #fa233b;
+            color: #ffffff;
+            font-size: 10px;
+            font-weight: 700;
+            line-height: 16px;
+            text-align: center;
+            font-variant-numeric: tabular-nums;
+        }
+        .nmcnative-log-badge[hidden] {
+            display: none !important;
+        }
+        .nmcnative-st-log-btn {
+            position: relative;
+        }
+        .nmcnative-st-log-btn .nmcnative-log-badge {
+            margin-left: 2px;
+        }
+        .nmcnative-log-toggle {
+            position: relative;
+        }
+        .nmcnative-log-toggle .nmcnative-log-badge {
+            position: absolute;
+            top: -4px;
+            right: -5px;
+            min-width: 14px;
+            height: 14px;
+            font-size: 9px;
+            line-height: 14px;
+        }
+        .nmcnative-log-overlay {
+            --nmc-log-bg: rgba(255, 255, 255, .96);
+            --nmc-log-ink: #1d1d1f;
+            --nmc-log-sub: #6e6e73;
+            --nmc-log-line: rgba(15, 23, 42, .08);
+            --nmc-log-fill: rgba(118, 118, 128, .10);
+            --nmc-log-row: #f5f5f7;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            height: 100dvh;
+            z-index: 10060;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 16px;
+            box-sizing: border-box;
+            background: rgba(0, 0, 0, .32);
+            backdrop-filter: blur(4px);
+            -webkit-backdrop-filter: blur(4px);
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+        }
+        .nmcnative-log-overlay[hidden] {
+            display: none !important;
+        }
+        .nmcnative-log-overlay[data-nmc-theme="dark"] {
+            --nmc-log-bg: rgba(28, 28, 32, .97);
+            --nmc-log-ink: #f5f5f7;
+            --nmc-log-sub: rgba(235, 235, 245, .6);
+            --nmc-log-line: rgba(255, 255, 255, .1);
+            --nmc-log-fill: rgba(118, 118, 128, .24);
+            --nmc-log-row: rgba(255, 255, 255, .05);
+        }
+        .nmcnative-log-overlay *,
+        .nmcnative-log-overlay *::before,
+        .nmcnative-log-overlay *::after {
+            box-sizing: border-box;
+        }
+        .nmcnative-log-panel {
+            width: min(560px, 100%);
+            max-height: min(640px, calc(100dvh - 32px));
+            display: flex;
+            flex-direction: column;
+            border-radius: 20px;
+            border: 1px solid var(--nmc-log-line);
+            background: var(--nmc-log-bg);
+            color: var(--nmc-log-ink);
+            box-shadow: 0 30px 70px -20px rgba(0, 0, 0, .45);
+            overflow: hidden;
+        }
+        .nmcnative-log-head {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 16px 16px 10px 18px;
+        }
+        .nmcnative-log-title-wrap strong {
+            display: block;
+            font-size: 1rem;
+            font-weight: 700;
+        }
+        .nmcnative-log-sub {
+            display: block;
+            margin-top: 2px;
+            font-size: .72rem;
+            color: var(--nmc-log-sub);
+        }
+        .nmcnative-log-overlay button {
+            appearance: none;
+            font: inherit;
+            cursor: pointer;
+        }
+        .nmcnative-log-icon {
+            width: 28px;
+            height: 28px;
+            border: 0;
+            border-radius: 50%;
+            background: var(--nmc-log-fill);
+            color: var(--nmc-log-sub);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+        .nmcnative-log-tools {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 0 16px 12px 18px;
+            border-bottom: 1px solid var(--nmc-log-line);
+        }
+        .nmcnative-log-filters,
+        .nmcnative-log-actions {
+            display: flex;
+            gap: 6px;
+        }
+        .nmcnative-log-filters button,
+        .nmcnative-log-actions button {
+            height: 28px;
+            padding: 0 10px;
+            border: 0;
+            border-radius: 999px;
+            background: var(--nmc-log-fill);
+            color: var(--nmc-log-ink);
+            font-size: .74rem;
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+        .nmcnative-log-filters button[aria-pressed="true"] {
+            background: #fa233b;
+            color: #ffffff;
+        }
+        .nmcnative-log-list {
+            flex: 1;
+            min-height: 120px;
+            overflow-y: auto;
+            padding: 12px 16px 16px 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .nmcnative-log-empty {
+            margin: 24px 0;
+            text-align: center;
+            font-size: .8rem;
+            color: var(--nmc-log-sub);
+        }
+        .nmcnative-log-row {
+            padding: 9px 11px;
+            border-radius: 12px;
+            background: var(--nmc-log-row);
+            border-left: 3px solid #8e8e93;
+        }
+        .nmcnative-log-row[data-level="error"] {
+            border-left-color: #ff3b30;
+        }
+        .nmcnative-log-row[data-level="warning"] {
+            border-left-color: #ff9f0a;
+        }
+        .nmcnative-log-row[data-level="success"] {
+            border-left-color: #34c759;
+        }
+        .nmcnative-log-meta {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-size: .68rem;
+            color: var(--nmc-log-sub);
+        }
+        .nmcnative-log-level {
+            font-weight: 700;
+        }
+        .nmcnative-log-row[data-level="error"] .nmcnative-log-level {
+            color: #ff3b30;
+        }
+        .nmcnative-log-row[data-level="warning"] .nmcnative-log-level {
+            color: #ff9f0a;
+        }
+        .nmcnative-log-row[data-level="success"] .nmcnative-log-level {
+            color: #34c759;
+        }
+        .nmcnative-log-time {
+            margin-left: auto;
+            font-variant-numeric: tabular-nums;
+        }
+        .nmcnative-log-message {
+            margin-top: 3px;
+            font-size: .78rem;
+            line-height: 1.5;
+            word-break: break-word;
+        }
+        .nmcnative-log-detail {
+            margin-top: 6px;
+            font-size: .72rem;
+        }
+        .nmcnative-log-detail summary {
+            cursor: pointer;
+            color: var(--nmc-log-sub);
+        }
+        .nmcnative-log-detail pre {
+            margin: 6px 0 0;
+            max-height: 180px;
+            overflow: auto;
+            padding: 8px 10px;
+            border-radius: 8px;
+            background: var(--nmc-log-fill);
+            color: var(--nmc-log-ink);
+            font-family: "SF Mono", Consolas, monospace;
+            font-size: .7rem;
+            line-height: 1.5;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+        .nmcnative-retry-overlay {
+            z-index: 10055;
+        }
+        .nmcnative-retry-panel {
+            width: min(420px, 100%);
+            padding: 20px 20px 16px;
+            gap: 6px;
+            overflow-y: auto;
+        }
+        .nmcnative-retry-icon {
+            width: 40px;
+            height: 40px;
+            border-radius: 50%;
+            background: rgba(255, 159, 10, .16);
+            color: #ff9f0a;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.05rem;
+        }
+        .nmcnative-retry-title {
+            margin-top: 4px;
+            font-size: 1rem;
+            font-weight: 700;
+        }
+        .nmcnative-retry-reason {
+            margin: 0;
+            font-size: .82rem;
+            line-height: 1.55;
+        }
+        .nmcnative-retry-hint {
+            margin: 6px 0 0;
+            font-size: .72rem;
+            color: var(--nmc-log-sub);
+        }
+        .nmcnative-retry-actions {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-top: 12px;
+        }
+        .nmcnative-retry-spacer {
+            flex: 1;
+        }
+        .nmcnative-retry-actions button {
+            height: 34px;
+            padding: 0 14px;
+            border-radius: 999px;
+            border: 0;
+            font-size: .8rem;
+            font-weight: 600;
+        }
+        .nmcnative-retry-ghost {
+            background: transparent;
+            color: var(--nmc-log-sub);
+            padding: 0 4px !important;
+        }
+        .nmcnative-retry-secondary {
+            background: var(--nmc-log-fill);
+            color: var(--nmc-log-ink);
+        }
+        .nmcnative-retry-primary {
+            background: #fa233b;
+            color: #ffffff;
+        }
+        @media (max-width: 480px) {
+            .nmcnative-log-overlay {
+                padding: 10px;
+                align-items: flex-end;
+            }
+            .nmcnative-log-panel {
+                max-height: calc(100dvh - 20px);
+                border-radius: 18px;
+            }
+        }
+
         .nmcnative-floating-lyrics,
         .nmcnative-floating-lyrics * {
             box-sizing: border-box;
@@ -9411,6 +10126,11 @@ function panelHtml() {
                         <div id="nmcnativeOpenFloatingBtn" class="menu_button menu_button_icon interactable" tabindex="0" role="button">
                             <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i>
                             <span id="nmcnativeOpenFloatingLabel">打开音乐悬浮窗</span>
+                        </div>
+                        <div id="nmcnativeOpenLogsBtn" class="menu_button menu_button_icon interactable nmcnative-st-log-btn" tabindex="0" role="button" title="查看运行日志（报错原因都在这里）">
+                            <i class="fa-solid fa-clipboard-list" aria-hidden="true"></i>
+                            <span>日志</span>
+                            <span class="nmcnative-log-badge" data-nmcnative-log-badge hidden>0</span>
                         </div>
                         <span class="nmcnative-st-status">
                             <span id="nmcnativeStStatusDot" class="nmcnative-st-dot" data-online="false"></span>
@@ -10074,6 +10794,7 @@ function ensureFloatingWindow() {
             <div class="nmcnative-header-tail">
                 <span id="nmcnativeStatusDot" class="nmcnative-status-dot" aria-label="登录状态"></span>
                 <span id="nmcnativeHeaderStatus" class="nmcnative-header-status" data-online="false">未登录</span>
+                <button id="nmcnativeFloatingLogsBtn" class="nmcnative-theme-toggle nmcnative-log-toggle" type="button" title="运行日志" aria-label="运行日志"><i class="fa-solid fa-clipboard-list" aria-hidden="true"></i><span class="nmcnative-log-badge" data-nmcnative-log-badge hidden>0</span></button>
                 <button id="nmcnativeThemeToggle" class="nmcnative-theme-toggle" type="button" title="切换到黑夜模式" aria-label="切换到黑夜模式" aria-pressed="false"><i class="fa-solid fa-moon" aria-hidden="true"></i></button>
                 <button id="nmcnativeCloseFloatingBtn" class="nmcnative-win-close" type="button" title="收起悬浮窗" aria-label="收起悬浮窗"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
             </div>
@@ -10081,6 +10802,10 @@ function ensureFloatingWindow() {
         <div id="nmcnativeFloatingBodyHost" class="nmcnative-win-body"></div>
     `;
     document.body.append(win);
+    win.querySelector('#nmcnativeFloatingLogsBtn')?.addEventListener('click', () => {
+        void openLogWindow();
+    });
+    updateLogBadges();
 
     const bar = win.querySelector('#nmcnativeFloatingWinBar');
     let drag = null;
@@ -10564,6 +11289,8 @@ function cleanupExternalEntries() {
     element('nmcnativeFloatingBall')?.remove();
     element('nmcnativeFloatingWindow')?.remove();
     element('nmcnativeFloatingLyricsPanel')?.remove();
+    element('nmcnativeLogWindow')?.remove();
+    element('nmcnativeJsonRetryDialog')?.remove();
 }
 
 function updateActiveLabel() {
@@ -10636,6 +11363,11 @@ function bindEvents() {
     if (openFloatingBtn) {
         bindInteractiveActivate(openFloatingBtn, () => toggleFloatingWindow());
     }
+    const openLogsBtn = element('nmcnativeOpenLogsBtn');
+    if (openLogsBtn) {
+        bindInteractiveActivate(openLogsBtn, () => void openLogWindow());
+    }
+    updateLogBadges();
     const dockBackBtn = element('nmcnativeDockBackBtn');
     if (dockBackBtn) {
         bindInteractiveActivate(dockBackBtn, () => setFloatingWindowOpen(false));

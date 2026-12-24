@@ -60,3 +60,24 @@ test('validate skips earlier unrelated objects and finds the real answer', () =>
     assert.equal(parsed.songId, '42');
     assert.throws(() => parseJsonReply('{"mood":"calm"}', { validate: value => value.songId !== undefined }));
 });
+
+test('explains in plain words why a reply could not be used', () => {
+    const reasonOf = (text, options) => {
+        try {
+            parseJsonReply(text, options);
+        } catch (error) {
+            assert.equal(error.rawReply, String(text));
+            return error.reason;
+        }
+        assert.fail('expected a parse failure');
+    };
+    assert.match(reasonOf(''), /空内容/);
+    assert.match(reasonOf('<thinking>想很久很久</thinking>'), /思考过程/);
+    assert.match(reasonOf('*轻轻笑了* 就选第一首吧。'), /普通文字/);
+    assert.match(reasonOf('{"selected":[{"id":"1","reason":"还没写完'), /没写完|截断/);
+    assert.match(reasonOf('{"selected": [1 2]}'), /格式有错/);
+    assert.match(
+        reasonOf('{"mood":"calm"}', { validate: value => Array.isArray(value.keywords), expect: 'keywords 数组' }),
+        /缺少需要的字段（应包含 keywords 数组）/,
+    );
+});
