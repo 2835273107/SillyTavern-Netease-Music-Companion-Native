@@ -889,8 +889,22 @@ export async function requestNetease(endpoint, { method = 'GET', params = {}, co
             throw new PublicError('NeteaseCloudMusicApi 返回了无法解析的响应', 502);
         }
         if (!response.ok) {
-            const upstreamMessage = cleanText(body?.message || body?.error, 240);
-            throw new PublicError(upstreamMessage || `NeteaseCloudMusicApi 请求失败 (${response.status})`, 502);
+            // NeteaseCloudMusicApi reports its own upstream network failures as
+            // HTTP 502 with the real reason in `msg`, so surface that too.
+            const upstreamMessage = cleanText(
+                body?.message
+                || body?.error
+                || (typeof body?.msg === 'string' ? body.msg : ''),
+                240,
+            );
+            const error = new PublicError(
+                upstreamMessage
+                    ? `NeteaseCloudMusicApi 请求失败 (${response.status}): ${upstreamMessage}`
+                    : `NeteaseCloudMusicApi 请求失败 (${response.status})`,
+                502,
+            );
+            error.upstreamStatus = response.status;
+            throw error;
         }
         const setCookies = typeof response.headers.getSetCookie === 'function'
             ? response.headers.getSetCookie()
@@ -1578,6 +1592,50 @@ async function createPlaylist(name, privacy, cookie) {
     return { playlist_id: playlistId, name };
 }
 
+// Song search must not hard-fail on one flaky upstream call: NeteaseCloudMusicApi
+// returns 502 whenever its eapi request to interface.music.163.com fails or is
+// rejected. Fall back across endpoints (search / cloudsearch), crypto modes
+// (eapi -> weapi on music.163.com) and finally anonymous search, which does not
+// need a login at all. Only song-search endpoints are ever used here.
+const SONG_SEARCH_ATTEMPTS = [
+    { endpoint: '/search', params: {}, withCookie: true },
+    { endpoint: '/cloudsearch', params: {}, withCookie: true },
+    { endpoint: '/search', params: { crypto: 'weapi' }, withCookie: true },
+    { endpoint: '/cloudsearch', params: {}, withCookie: false },
+    { endpoint: '/search', params: { crypto: 'weapi' }, withCookie: false },
+];
+
+export async function searchSongsResilient(keyword, limit, cookie) {
+    let lastError = null;
+    let emptyResult = null;
+    for (const attempt of SONG_SEARCH_ATTEMPTS) {
+        try {
+            const searchResponse = await requestNetease(attempt.endpoint, {
+                params: { keywords: keyword, limit, type: 1, ...attempt.params },
+                cookie: attempt.withCookie ? cookie : '',
+            });
+            const songs = normalizeSearchSongs(searchResponse.body);
+            if (songs.length) {
+                return songs;
+            }
+            if (!lastError) {
+                // A clean, successful empty answer on the first try is a real "no results".
+                return songs;
+            }
+            emptyResult ||= songs;
+        } catch (error) {
+            lastError = error;
+            console.warn(
+                `[netease-music-native] 搜索 ${attempt.endpoint}${attempt.params.crypto ? ` (${attempt.params.crypto})` : ''}${attempt.withCookie ? '' : ' (匿名)'} 失败，尝试下一种方式: ${error?.message || error}`,
+            );
+        }
+    }
+    if (emptyResult) {
+        return emptyResult;
+    }
+    throw lastError || new PublicError('网易云搜索失败', 502);
+}
+
 function normalizeSearchSongs(body) {
     const data = upstreamData(body) || {};
     const songs = Array.isArray(data.songs) ? data.songs
@@ -2175,13 +2233,9 @@ export async function init(router) {
         }
         const { cookie } = requestCookieOrThrow(request);
 
-        // This route intentionally searches only the fixed /search endpoint.
+        // This route only uses song-search endpoints (/search, /cloudsearch) as candidates.
         // It must never use playlist/detail, user/playlist, or playlist tracks as song candidates.
-        const searchResponse = await requestNetease('/search', {
-            params: { keywords: keyword, limit: requestedLimit, type: 1 },
-            cookie,
-        });
-        const candidates = normalizeSearchSongs(searchResponse.body);
+        const candidates = await searchSongsResilient(keyword, requestedLimit, cookie);
 
         const lyrics = await Promise.allSettled(candidates.map(async song => {
             const lyricResponse = await requestNetease('/lyric', {
