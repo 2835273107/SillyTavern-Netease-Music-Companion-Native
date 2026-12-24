@@ -43,6 +43,7 @@ let apiProcess = null;
 let apiStartPromise = null;
 let apiStartedByPlugin = false;
 let apiLastError = '';
+let apiStderrTail = '';
 
 class PublicError extends Error {
     constructor(message, status = 400) {
@@ -487,8 +488,15 @@ async function ensureNeteaseApiService() {
                 HOST: '127.0.0.1',
                 PORT: String(port),
             },
-            stdio: 'ignore',
+            // Keep stderr so a crashing/blocked NeteaseCloudMusicApi explains itself
+            // instead of silently never coming up.
+            stdio: ['ignore', 'ignore', 'pipe'],
             windowsHide: true,
+        });
+        apiStderrTail = '';
+        child.stderr?.setEncoding?.('utf8');
+        child.stderr?.on('data', chunk => {
+            apiStderrTail = `${apiStderrTail}${chunk}`.slice(-2000);
         });
         apiProcess = child;
         apiStartedByPlugin = true;
@@ -503,7 +511,9 @@ async function ensureNeteaseApiService() {
                 apiStartedByPlugin = false;
             }
             if (code !== 0 && code !== null) {
-                apiLastError = `NeteaseCloudMusicApi 已退出（代码 ${code}）`;
+                const reason = cleanText(apiStderrTail.trim().split(/\r?\n/).filter(Boolean).slice(-3).join(' | '), 400);
+                apiLastError = `NeteaseCloudMusicApi 已退出（代码 ${code}）${reason ? `：${reason}` : ''}`;
+                console.warn(`[netease-music-native] ${apiLastError}`);
             }
         });
         const timeoutMs = Math.max(3000, Math.min(60000, Number(apiSettings.startupTimeoutMs) || 30000));
@@ -881,12 +891,33 @@ export async function requestNetease(endpoint, { method = 'GET', params = {}, co
             });
         }
 
-        const text = await response.text();
+        // Self-heal: if the local API answers with a gateway-style error or garbage
+        // and is not actually a healthy NeteaseCloudMusicApi (crashed, hung, or a
+        // stale process), (re)start the managed runtime once and retry.
+        let text = await response.text();
+        const looksBroken = [502, 503, 504].includes(response.status) || !isJsonText(text);
+        if (
+            looksBroken
+            && !apiStartPromise
+            && settings?.neteaseApi?.autoStart === true
+            && isLocalApiBase()
+            && !(await apiHealthCheck())
+        ) {
+            await ensureNeteaseApiService();
+            response = await fetch(url, {
+                ...requestOptions,
+                signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+            });
+            text = await response.text();
+        }
         let body;
         try {
             body = text ? JSON.parse(text) : {};
         } catch {
-            throw new PublicError('NeteaseCloudMusicApi 返回了无法解析的响应', 502);
+            throw new PublicError(
+                `NeteaseCloudMusicApi 返回了无法解析的响应 (${response.status})，请确认 ${getApiBase()} 上运行的是网易云 API`,
+                502,
+            );
         }
         if (!response.ok) {
             // NeteaseCloudMusicApi reports its own upstream network failures as
@@ -918,6 +949,18 @@ export async function requestNetease(endpoint, { method = 'GET', params = {}, co
             throw error;
         }
         throw new PublicError('无法连接 NeteaseCloudMusicApi，插件自动启动也未成功', 502);
+    }
+}
+
+function isJsonText(text) {
+    if (!text) {
+        return true;
+    }
+    try {
+        JSON.parse(text);
+        return true;
+    } catch {
+        return false;
     }
 }
 
@@ -2155,6 +2198,14 @@ export async function init(router) {
     router.get('/status', wrapRoute(async (request, response) => {
         const { accountId, account } = getRequestAccount(request);
         const cookie = accountCookie(account);
+        // Opening the panel is a second chance to bring the API up if the
+        // start-up attempt failed (cheap no-op when it is already healthy).
+        let apiReady = false;
+        try {
+            apiReady = (await ensureNeteaseApiService())?.ready === true;
+        } catch (error) {
+            apiLastError ||= cleanText(error?.message, 400);
+        }
         let loggedIn = false;
         let message = '未登录';
         let nickname = account.nickname;
@@ -2185,7 +2236,7 @@ export async function init(router) {
             activeAccountId: accountId,
             globalActiveAccountId: settings.activeAccountId,
             accounts: publicAccounts(accountId),
-            neteaseApi: describeNeteaseApiService(),
+            neteaseApi: { ...describeNeteaseApiService(), ready: apiReady },
             secondaryAi: publicSecondaryAiConfig(),
         });
     }));

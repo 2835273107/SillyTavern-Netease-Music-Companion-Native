@@ -1864,14 +1864,16 @@ async function refreshStatus({ silent = false, accountId = undefined } = {}) {
         updateActiveLabel();
         updatePlaylistControls();
         const apiState = status.neteaseApi || {};
-        const apiMessage = apiState.managed
-            ? '网易云 API 已由插件自动启动'
-            : apiState.autoStart
-                ? '网易云 API 自动管理已启用'
-                : '网易云 API 自动启动已关闭';
+        const apiMessage = apiState.ready === false && apiState.error
+            ? `网易云 API 未能启动：${apiState.error}`
+            : apiState.ready === false
+                ? '网易云 API 未运行'
+                : apiState.managed
+                    ? '网易云 API 已由插件自动启动'
+                    : '网易云 API 运行中';
         setConnectionState(
             `${apiMessage} · ${status.message || '后端已连接'}`,
-            apiState.error ? 'warning' : status.loggedIn ? 'success' : 'warning',
+            apiState.ready === false ? 'error' : apiState.error ? 'warning' : status.loggedIn ? 'success' : 'warning',
         );
         if (!silent) {
             setMessage(status.loggedIn ? '登录状态有效。' : status.message || '请选择一个账号并扫码登录。', status.loggedIn ? 'success' : 'info');
@@ -4245,14 +4247,14 @@ async function playNextPlayerSong({ automatic = false } = {}) {
                 }))),
             ]);
             try {
-                const reply = await quiet(
+                const parsed = await quietJson(
                     renderPrompt('autoNext', {
                         currentSong: currentSongContext.text,
                         candidates: JSON.stringify(candidates),
                     }),
-                    { candidateGuard: false, task: 'autoNext', structured: true },
+                    { candidateGuard: false, task: 'autoNext' },
+                    { validate: value => value?.songId !== undefined && value?.songId !== null },
                 );
-                const parsed = parseJsonReply(reply);
                 // Strictly match against queueCandidates (which excludes currentId) so
                 // a model echoing currentSong's ID can never replay the finished song in a loop.
                 selected = queueCandidates.find(
@@ -5874,12 +5876,13 @@ function startTogetherPolling({ pollNow = true } = {}) {
     }, 5000);
 }
 
-function extractFirstJsonValue(text) {
+function extractFirstJsonValue(text, fromIndex = 0) {
     const source = String(text || '');
-    const start = source.search(/[\[{]/);
-    if (start < 0) {
+    const offset = source.slice(fromIndex).search(/[\[{]/);
+    if (offset < 0) {
         return '';
     }
+    const start = fromIndex + offset;
     let depth = 0;
     let inString = false;
     let escaped = false;
@@ -5913,19 +5916,179 @@ function extractFirstJsonValue(text) {
     return '';
 }
 
-function parseJsonReply(text) {
+// Fix the JSON mistakes LLMs make most often, touching only characters that are
+// outside string literals: full-width punctuation used as JSON syntax, curly
+// quotes used as string delimiters, single-quoted strings, // and /* */ comments,
+// and trailing commas. Content inside real strings is never altered.
+function repairLooseJson(text) {
+    const source = String(text || '');
+    const fullWidth = { '｛': '{', '｝': '}', '［': '[', '］': ']', '：': ':', '，': ',' };
+    let output = '';
+    let quote = '';
+    let escaped = false;
+    for (let index = 0; index < source.length; index += 1) {
+        let character = source[index];
+        if (quote) {
+            if (escaped) {
+                escaped = false;
+                output += character;
+                continue;
+            }
+            if (character === '\\') {
+                escaped = true;
+                output += character;
+                continue;
+            }
+            const closes = quote === '"' ? character === '"'
+                : quote === "'" ? character === "'"
+                    : character === '\u201d';
+            if (closes) {
+                quote = '';
+                output += '"';
+                continue;
+            }
+            if (character === '"' && quote !== '"') {
+                output += '\\"';
+                continue;
+            }
+            if (character === '\n') {
+                output += '\\n';
+                continue;
+            }
+            output += character;
+            continue;
+        }
+        if (character === '/' && source[index + 1] === '/') {
+            while (index < source.length && source[index] !== '\n') {
+                index += 1;
+            }
+            continue;
+        }
+        if (character === '/' && source[index + 1] === '*') {
+            const end = source.indexOf('*/', index + 2);
+            index = end < 0 ? source.length : end + 1;
+            continue;
+        }
+        if (character === '"' || character === "'" || character === '\u201c') {
+            quote = character === '\u201c' ? '\u201c' : character;
+            output += '"';
+            continue;
+        }
+        character = fullWidth[character] || character;
+        output += character;
+    }
+    return output.replace(/,\s*([}\]])/g, '$1');
+}
+
+// Close a JSON value that was cut off mid-way (e.g. the model hit its token
+// limit). Only used for internal choices that are validated afterwards, never
+// for text that gets posted publicly.
+function closeTruncatedJson(text, { dropDanglingKey = false } = {}) {
+    const source = String(text || '');
+    const start = source.search(/[\[{]/);
+    if (start < 0) {
+        return '';
+    }
+    const stack = [];
+    let inString = false;
+    let escaped = false;
+    for (let index = start; index < source.length; index += 1) {
+        const character = source[index];
+        if (inString) {
+            if (escaped) {
+                escaped = false;
+            } else if (character === '\\') {
+                escaped = true;
+            } else if (character === '"') {
+                inString = false;
+            }
+            continue;
+        }
+        if (character === '"') {
+            inString = true;
+        } else if (character === '{' || character === '[') {
+            stack.push(character === '{' ? '}' : ']');
+        } else if (character === '}' || character === ']') {
+            stack.pop();
+            if (!stack.length) {
+                return source.slice(start, index + 1);
+            }
+        }
+    }
+    let repaired = source.slice(start).replace(/\\$/, '');
+    if (inString) {
+        repaired += '"';
+    }
+    repaired = repaired.replace(/[,:\s]+$/, '');
+    if (dropDanglingKey) {
+        // `{"id":"1","reason"` -> `{"id":"1"` (a key that never got its value).
+        repaired = repaired.replace(/([,{])\s*"(?:[^"\\]|\\.)*"$/, (match, lead) => (lead === '{' ? '{' : ''));
+    }
+    return repaired + stack.reverse().join('');
+}
+
+function jsonReplyCandidates(text) {
     const raw = stripReasoningArtifacts(text);
     const withoutFence = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-    const candidates = [withoutFence, extractFirstJsonValue(withoutFence)];
-    for (const candidate of candidates) {
+    const candidates = [withoutFence];
+    for (const match of raw.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
+        candidates.push(match[1].trim());
+    }
+    // Try every { / [ start, not just the first one: role-play text such as
+    // "*[微笑]*" before the real JSON must not hide it.
+    let searchFrom = 0;
+    for (let guard = 0; guard < 40; guard += 1) {
+        const offset = withoutFence.slice(searchFrom).search(/[\[{]/);
+        if (offset < 0) {
+            break;
+        }
+        const start = searchFrom + offset;
+        const value = extractFirstJsonValue(withoutFence, start);
+        if (value) {
+            candidates.push(value);
+        }
+        searchFrom = start + 1;
+    }
+    return { candidates: [...new Set(candidates.filter(Boolean))], withoutFence };
+}
+
+function parseJsonReply(text, { repairTruncated = false, validate = null } = {}) {
+    const { candidates, withoutFence } = jsonReplyCandidates(text);
+    const accept = value => (
+        value !== null
+        && typeof value === 'object'
+        && (typeof validate !== 'function' || validate(value))
+    );
+    const attempts = [
+        ...candidates,
+        ...candidates.map(repairLooseJson),
+    ];
+    if (repairTruncated) {
+        const repairedSource = repairLooseJson(withoutFence);
+        for (const source of [withoutFence, repairedSource]) {
+            attempts.push(
+                closeTruncatedJson(source),
+                closeTruncatedJson(source, { dropDanglingKey: true }),
+            );
+        }
+    }
+    let firstParsed;
+    for (const candidate of attempts) {
         if (!candidate) {
             continue;
         }
         try {
-            return JSON.parse(candidate);
+            const parsed = JSON.parse(candidate);
+            if (accept(parsed)) {
+                return parsed;
+            }
+            firstParsed ??= parsed;
         } catch {
-            // Try the next narrower candidate.
+            // Try the next candidate / repair.
         }
+    }
+    if (firstParsed !== undefined && typeof validate !== 'function') {
+        return firstParsed;
     }
     throw new Error(`${activeCharacterName()} 返回的内容不是有效 JSON`);
 }
@@ -6142,15 +6305,32 @@ async function quiet(prompt, {
         : sanitizeGeneratedText(result);
 }
 
+// Structured generation for internal choices (keywords, picked song ids). Parse
+// leniently (repairs common LLM JSON mistakes and cut-off output), and if the
+// reply is still unusable ask once more with a strict format reminder.
+async function quietJson(prompt, options = {}, { validate = null } = {}) {
+    const parseOptions = { repairTruncated: true, validate };
+    const reply = await quiet(prompt, { ...options, structured: true });
+    try {
+        return parseJsonReply(reply, parseOptions);
+    } catch {
+        const retryReply = await quiet(
+            `${prompt}\n\n【格式提醒】上一次的输出无法解析。这一次只输出一个完整、合法的 JSON 对象：使用英文半角双引号和逗号，不要输出任何解释、动作描写或代码块标记。`,
+            { ...options, structured: true },
+        );
+        return parseJsonReply(retryReply, parseOptions);
+    }
+}
+
 async function generatePersonaPlan({ withName = true } = {}) {
     const shape = withName
         ? '{"playlistName":"符合你气质的歌单名","keywords":["1-3个搜索关键词"]}'
         : '{"keywords":["1-3个搜索关键词"]}';
-    const reply = await quiet(
+    const parsed = await quietJson(
         renderPrompt('personaPlan', { jsonShape: shape }),
-        { task: 'playlist', structured: true },
+        { task: 'playlist' },
+        { validate: value => Array.isArray(value?.keywords) },
     );
-    const parsed = parseJsonReply(reply);
     const keywords = (Array.isArray(parsed.keywords) ? parsed.keywords : [])
         .map(value => String(value || '').trim())
         .filter(Boolean)
@@ -6331,11 +6511,11 @@ async function chooseSongs(candidates, { existingPlaylistTracks = [] } = {}) {
         };
     }));
     const existingSongs = existingSongsPrompt(excludedTracks);
-    const reply = await quiet(renderPrompt('chooseSongs', { candidates: JSON.stringify(compact), existingSongs }), {
-        task: 'playlist',
-        structured: true,
-    });
-    const parsed = parseJsonReply(reply);
+    const parsed = await quietJson(
+        renderPrompt('chooseSongs', { candidates: JSON.stringify(compact), existingSongs }),
+        { task: 'playlist' },
+        { validate: value => Array.isArray(value?.selected) },
+    );
     const candidateIds = new Set(compact.map(song => song.id));
     const used = new Set();
     return (Array.isArray(parsed.selected) ? parsed.selected : [])
