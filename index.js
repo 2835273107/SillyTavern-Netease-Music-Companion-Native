@@ -821,6 +821,10 @@ const state = {
     flPresetEditingId: '',
     flPresetDeleteConfirmId: '',
     flPresetDeleteConfirmTimer: null,
+    uiPresetEditorMode: '',
+    uiPresetEditingId: '',
+    uiPresetDeleteConfirmId: '',
+    uiPresetDeleteConfirmTimer: null,
 };
 
 function initializeSettings() {
@@ -881,6 +885,22 @@ function initializeSettings() {
     }
     if (!['light', 'dark'].includes(extension_settings[EXTENSION_KEY].uiTheme)) {
         extension_settings[EXTENSION_KEY].uiTheme = 'light';
+    }
+    extension_settings[EXTENSION_KEY].uiCustomPresets = normalizeUiUserPresets(
+        extension_settings[EXTENSION_KEY].uiCustomPresets,
+    );
+    const seedUiStyle = extension_settings[EXTENSION_KEY].uiStyle
+        || (extension_settings[EXTENSION_KEY].uiTheme === 'dark'
+            ? { ...DEFAULT_UI_THEME_STYLE, ...UI_THEME_STYLE_PRESETS[1].patch, preset: 'apple-dark' }
+            : { ...DEFAULT_UI_THEME_STYLE });
+    extension_settings[EXTENSION_KEY].uiStyle = normalizeUiThemeStyle(seedUiStyle);
+    if (
+        isUserUiPresetId(extension_settings[EXTENSION_KEY].uiStyle.preset)
+        && !extension_settings[EXTENSION_KEY].uiCustomPresets.some(
+            item => item.id === extension_settings[EXTENSION_KEY].uiStyle.preset,
+        )
+    ) {
+        extension_settings[EXTENSION_KEY].uiStyle.preset = 'custom';
     }
     for (const posKey of ['floatingLyricsPosition', 'floatingBallPosition', 'floatingWindowPosition']) {
         const position = extension_settings[EXTENSION_KEY][posKey];
@@ -1091,8 +1111,7 @@ function pluginRoots() {
     ].filter(Boolean);
 }
 
-function applyUiTheme(theme, { persist = true } = {}) {
-    const selected = theme === 'dark' ? 'dark' : 'light';
+function syncThemeNodes(selected) {
     const isDark = selected === 'dark';
     for (const node of [
         ...pluginRoots(),
@@ -1110,12 +1129,22 @@ function applyUiTheme(theme, { persist = true } = {}) {
         toggle.title = label;
         toggle.innerHTML = `<i class="fa-solid ${isDark ? 'fa-sun' : 'fa-moon'}" aria-hidden="true"></i>`;
     }
+}
+
+function applyUiTheme(theme, { persist = true } = {}) {
+    const selected = theme === 'dark' ? 'dark' : 'light';
     if (persist && extension_settings[EXTENSION_KEY]) {
+        const presetId = selected === 'dark' ? 'apple-dark' : 'apple-light';
+        const targetPreset = UI_THEME_STYLE_PRESETS.find(item => item.id === presetId) || UI_THEME_STYLE_PRESETS[0];
+        extension_settings[EXTENSION_KEY].uiStyle = normalizeUiThemeStyle({
+            ...currentUiThemeStyle(),
+            ...targetPreset.patch,
+            preset: targetPreset.id,
+        });
         extension_settings[EXTENSION_KEY].uiTheme = selected;
         saveSettingsDebounced();
     }
-    applyFloatingLyricsStyle();
-    renderFloatingLyricsStyleControls();
+    applyUiThemeStyle({ persist: false });
 }
 
 function activateTab(tab, { persist = true, userInitiated = false } = {}) {
@@ -1701,6 +1730,7 @@ function setBusy(isBusy, label = '处理中...') {
     const exemptIds = new Set([
         'nmcnativeCloseQr',
         'nmcnativeThemeToggle',
+        'nmcnativeUiStyleBtn',
         'nmcnativeCloseFloatingBtn',
         'nmcnativeOpenFloatingBtn',
         'nmcnativeDockBackBtn',
@@ -1738,6 +1768,7 @@ function setBusy(isBusy, label = '处理中...') {
         updateMessageReplyAvailability();
         renderPlayerProgress();
         renderFloatingLyricsStyleControls();
+        renderUiThemeStyleControls();
     }
 }
 
@@ -4138,6 +4169,1138 @@ function bindFloatingLyricsStyleEvents() {
     });
     element('nmcnativeFlMaxWidth')?.addEventListener('input', event => {
         updateFloatingLyricsStyle({ maxWidth: Number(event.target.value) }, { markCustom: true });
+    });
+}
+
+const DEFAULT_UI_THEME_STYLE = Object.freeze({
+    preset: 'apple-light',
+    accentColor: '#fa233b',
+    bgColor: '#ffffff',
+    inkColor: '#1d1d1f',
+    bgOpacity: 94,
+    backdropBlur: 30,
+    borderRadius: 24,
+    fontPreset: 'system',
+    customFont: '',
+    wallpaperUrl: '',
+    syncFloatingBall: true,
+    applyToDocked: false,
+    customCss: '',
+});
+
+const UI_THEME_STYLE_PRESETS = Object.freeze([
+    {
+        id: 'apple-light',
+        label: 'Apple 纯白',
+        swatch: 'linear-gradient(135deg, #fa233b 0%, #ffffff 100%)',
+        patch: {
+            accentColor: '#fa233b',
+            bgColor: '#ffffff',
+            inkColor: '#1d1d1f',
+            bgOpacity: 94,
+            backdropBlur: 30,
+            borderRadius: 24,
+        },
+    },
+    {
+        id: 'apple-dark',
+        label: 'Apple 暗夜',
+        swatch: 'linear-gradient(135deg, #ff375f 0%, #1a1a1d 100%)',
+        patch: {
+            accentColor: '#ff375f',
+            bgColor: '#1a1a1d',
+            inkColor: '#f5f5f7',
+            bgOpacity: 94,
+            backdropBlur: 30,
+            borderRadius: 24,
+        },
+    },
+    {
+        id: 'spotify',
+        label: 'Spotify 黑绿',
+        swatch: 'linear-gradient(135deg, #1ed760 0%, #121212 100%)',
+        patch: {
+            accentColor: '#1ed760',
+            bgColor: '#121212',
+            inkColor: '#f5f5f7',
+            bgOpacity: 95,
+            backdropBlur: 26,
+            borderRadius: 20,
+        },
+    },
+    {
+        id: 'sakura',
+        label: '樱粉雾玻璃',
+        swatch: 'linear-gradient(135deg, #ec4899 0%, #fff4f8 100%)',
+        patch: {
+            accentColor: '#ec4899',
+            bgColor: '#fff4f8',
+            inkColor: '#2d1a24',
+            bgOpacity: 90,
+            backdropBlur: 30,
+            borderRadius: 26,
+        },
+    },
+    {
+        id: 'aurora',
+        label: '深海极光',
+        swatch: 'linear-gradient(135deg, #38bdf8 0%, #0f172a 100%)',
+        patch: {
+            accentColor: '#38bdf8',
+            bgColor: '#0f172a',
+            inkColor: '#f1f5f9',
+            bgOpacity: 91,
+            backdropBlur: 30,
+            borderRadius: 24,
+        },
+    },
+    {
+        id: 'latte',
+        label: '暖咖唱片',
+        swatch: 'linear-gradient(135deg, #c2410c 0%, #f6f1e7 100%)',
+        patch: {
+            accentColor: '#c2410c',
+            bgColor: '#f6f1e7',
+            inkColor: '#29221c',
+            bgOpacity: 94,
+            backdropBlur: 24,
+            borderRadius: 22,
+        },
+        recommendedFont: 'song',
+    },
+]);
+
+const UI_THEME_PRESET_FORMAT = 'nmc-ui-theme-presets';
+const MAX_UI_USER_PRESETS = 30;
+const UI_THEME_CUSTOM_CSS_MAX_CHARS = 8000;
+const UI_THEME_WALLPAPER_MAX_CHARS = 350000;
+const UI_THEME_STYLE_COMPARE_KEYS = Object.freeze([
+    'accentColor',
+    'bgColor',
+    'inkColor',
+    'bgOpacity',
+    'backdropBlur',
+    'borderRadius',
+    'fontPreset',
+    'customFont',
+    'wallpaperUrl',
+    'syncFloatingBall',
+    'applyToDocked',
+    'customCss',
+]);
+
+function isUserUiPresetId(value) {
+    return typeof value === 'string' && /^user-ui-[a-z0-9_-]{1,36}$/i.test(value);
+}
+
+function generateUiPresetId() {
+    return `user-ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function sanitizeUiWallpaperUrl(value) {
+    const raw = String(value ?? '').trim().slice(0, UI_THEME_WALLPAPER_MAX_CHARS);
+    if (!raw) {
+        return '';
+    }
+    if (/^data:image\/(?:png|jpe?g|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/i.test(raw)) {
+        return raw;
+    }
+    if (/[\u0000-\u001f"'\\();<>`]/.test(raw) || raw.length > 2048) {
+        return '';
+    }
+    if (raw.startsWith('/') && !raw.startsWith('//')) {
+        return raw;
+    }
+    try {
+        const parsed = new URL(raw);
+        if (parsed.protocol === 'https:') {
+            return parsed.toString();
+        }
+        if (parsed.protocol === 'http:') {
+            const host = parsed.hostname.toLowerCase();
+            if (
+                host === 'localhost'
+                || host === '127.0.0.1'
+                || host.startsWith('192.168.')
+                || host.startsWith('10.')
+                || /^172\.(?:1[6-9]|2\d|3[01])\./.test(host)
+                || /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)
+            ) {
+                return parsed.toString();
+            }
+        }
+    } catch {
+        // Reject malformed or unsafe URLs.
+    }
+    return '';
+}
+
+function sanitizeUiCustomCss(value) {
+    return String(value ?? '')
+        .replace(/\r\n?/g, '\n')
+        .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+        .replace(/<\/?style\b[^>]*>/gi, '')
+        .replace(/@import\b[^;{}]*(?:;|$)/gi, '')
+        .replace(/expression\s*\(/gi, 'noop(')
+        .replace(/javascript\s*:/gi, '')
+        .replace(/(?:-moz-binding|behavior)\s*:/gi, '/*blocked*/:')
+        .slice(0, UI_THEME_CUSTOM_CSS_MAX_CHARS)
+        .trim();
+}
+
+function mixRgb(colorA, colorB, weightB = 0.5) {
+    const w = Math.min(1, Math.max(0, Number(weightB) || 0));
+    return {
+        r: Math.round(colorA.r * (1 - w) + colorB.r * w),
+        g: Math.round(colorA.g * (1 - w) + colorB.g * w),
+        b: Math.round(colorA.b * (1 - w) + colorB.b * w),
+    };
+}
+
+function rgbToHex(rgb) {
+    const toHex = num => Math.min(255, Math.max(0, Math.round(num))).toString(16).padStart(2, '0');
+    return `#${toHex(rgb.r)}${toHex(rgb.g)}${toHex(rgb.b)}`;
+}
+
+function normalizeUiThemeStyle(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const validPresetIds = new Set([...UI_THEME_STYLE_PRESETS.map(item => item.id), 'custom']);
+    const preset = validPresetIds.has(src.preset) || isUserUiPresetId(src.preset)
+        ? src.preset
+        : DEFAULT_UI_THEME_STYLE.preset;
+    const fontPreset = Object.prototype.hasOwnProperty.call(FLOATING_LYRICS_FONT_PRESETS, src.fontPreset)
+        ? src.fontPreset
+        : DEFAULT_UI_THEME_STYLE.fontPreset;
+    return {
+        preset,
+        accentColor: normalizeHexColor(src.accentColor, DEFAULT_UI_THEME_STYLE.accentColor),
+        bgColor: normalizeHexColor(src.bgColor, DEFAULT_UI_THEME_STYLE.bgColor),
+        inkColor: normalizeHexColor(src.inkColor, DEFAULT_UI_THEME_STYLE.inkColor),
+        bgOpacity: clampInt(src.bgOpacity, 35, 100, DEFAULT_UI_THEME_STYLE.bgOpacity),
+        backdropBlur: clampInt(src.backdropBlur, 0, 40, DEFAULT_UI_THEME_STYLE.backdropBlur),
+        borderRadius: clampInt(src.borderRadius, 0, 32, DEFAULT_UI_THEME_STYLE.borderRadius),
+        fontPreset,
+        customFont: sanitizeCustomFontFamily(src.customFont),
+        wallpaperUrl: sanitizeUiWallpaperUrl(src.wallpaperUrl),
+        syncFloatingBall: typeof src.syncFloatingBall === 'boolean'
+            ? src.syncFloatingBall
+            : DEFAULT_UI_THEME_STYLE.syncFloatingBall,
+        applyToDocked: typeof src.applyToDocked === 'boolean'
+            ? src.applyToDocked
+            : DEFAULT_UI_THEME_STYLE.applyToDocked,
+        customCss: sanitizeUiCustomCss(src.customCss),
+    };
+}
+
+function uiThemeStyleSnapshot(rawStyle) {
+    const normalized = normalizeUiThemeStyle(rawStyle);
+    const snapshot = {};
+    for (const key of UI_THEME_STYLE_COMPARE_KEYS) {
+        snapshot[key] = normalized[key];
+    }
+    return snapshot;
+}
+
+function uiThemeStylesMatch(left, right) {
+    const a = uiThemeStyleSnapshot(left);
+    const b = uiThemeStyleSnapshot(right);
+    return UI_THEME_STYLE_COMPARE_KEYS.every(key => a[key] === b[key]);
+}
+
+function buildUiThemePresetSwatch(rawStyle) {
+    const style = normalizeUiThemeStyle(rawStyle);
+    return `linear-gradient(135deg, ${style.accentColor} 0%, ${style.bgColor} 100%)`;
+}
+
+function computeUiThemeCssVars(rawStyle) {
+    const style = normalizeUiThemeStyle(rawStyle);
+    const bgRgb = hexToRgb(style.bgColor);
+    const inkRgb = hexToRgb(style.inkColor);
+    const accentRgb = hexToRgb(style.accentColor);
+    const bgLum = (0.299 * bgRgb.r + 0.587 * bgRgb.g + 0.114 * bgRgb.b) / 255;
+    const inkLum = (0.299 * inkRgb.r + 0.587 * inkRgb.g + 0.114 * inkRgb.b) / 255;
+    const isDark = bgLum < 0.5;
+    const alpha = Number((style.bgOpacity / 100).toFixed(3));
+    const headerAlpha = Number(Math.max(0.42, Math.min(0.92, alpha - 0.14)).toFixed(3));
+    const tabAlpha = Number(Math.max(0.52, Math.min(0.96, alpha - 0.04)).toFixed(3));
+    const ballAlpha = Number(Math.max(0.6, Math.min(0.96, alpha)).toFixed(3));
+
+    const subRgb = mixRgb(inkRgb, bgRgb, 0.42);
+    const mutedRgb = mixRgb(inkRgb, bgRgb, 0.62);
+    const tabIdleRgb = mixRgb(inkRgb, bgRgb, 0.48);
+    const hoverInkRgb = mixRgb(inkRgb, isDark ? { r: 255, g: 255, b: 255 } : { r: 0, g: 0, b: 0 }, 0.14);
+    const elevatedRgb = mixRgb(bgRgb, { r: 255, g: 255, b: 255 }, isDark ? 0.08 : 0.6);
+    const artStartRgb = mixRgb(bgRgb, inkRgb, isDark ? 0.1 : 0.06);
+    const artEndRgb = mixRgb(bgRgb, inkRgb, isDark ? 0.04 : 0.12);
+    const accentLightRgb = mixRgb(accentRgb, { r: 255, g: 255, b: 255 }, 0.28);
+
+    const canvasCss = `rgba(${bgRgb.r}, ${bgRgb.g}, ${bgRgb.b}, ${alpha})`;
+    const winBgCss = style.wallpaperUrl
+        ? `linear-gradient(${canvasCss}, ${canvasCss}), url("${style.wallpaperUrl}")`
+        : canvasCss;
+    const blurCss = style.backdropBlur > 0
+        ? `blur(${style.backdropBlur}px) saturate(185%)`
+        : 'none';
+    const discRadius = Math.max(0, Math.round(style.borderRadius * 0.82));
+
+    return {
+        isDark,
+        style,
+        vars: {
+            '--nmc-ink': style.inkColor,
+            '--nmc-ink-fg': inkLum > 0.55 ? '#151517' : '#ffffff',
+            '--nmc-ink-hover': rgbToHex(hoverInkRgb),
+            '--nmc-sub': rgbToHex(subRgb),
+            '--nmc-muted': rgbToHex(mutedRgb),
+            '--nmc-rose': style.accentColor,
+            '--nmc-rose-soft': `rgba(${accentRgb.r}, ${accentRgb.g}, ${accentRgb.b}, ${isDark ? 0.15 : 0.095})`,
+            '--nmc-hero-glow': `rgba(${accentRgb.r}, ${accentRgb.g}, ${accentRgb.b}, ${isDark ? 0.12 : 0.075})`,
+            '--nmc-ok-text': isDark ? '#4cd964' : '#177a32',
+            '--nmc-warn-text': isDark ? '#ffb340' : '#9e5800',
+            '--nmc-err-text': isDark ? '#ff6961' : '#c92a20',
+            '--nmc-canvas': canvasCss,
+            '--nmc-win-bg': winBgCss,
+            '--nmc-win-blur': blurCss,
+            '--nmc-win-radius': `${style.borderRadius}px`,
+            '--nmc-disc-radius': `${discRadius}px`,
+            '--nmc-shell-border': isDark
+                ? 'rgba(255, 255, 255, 0.10)'
+                : 'rgba(15, 23, 42, 0.09)',
+            '--nmc-shell-shadow': isDark
+                ? '0 32px 76px -14px rgba(0, 0, 0, .7), 0 4px 18px rgba(0, 0, 0, .36)'
+                : '0 28px 68px -14px rgba(15, 23, 42, .24), 0 4px 16px rgba(15, 23, 42, .08)',
+            '--nmc-header-bg': `rgba(${bgRgb.r}, ${bgRgb.g}, ${bgRgb.b}, ${headerAlpha})`,
+            '--nmc-tabbar-bg': `rgba(${bgRgb.r}, ${bgRgb.g}, ${bgRgb.b}, ${tabAlpha})`,
+            '--nmc-tab-idle': rgbToHex(tabIdleRgb),
+            '--nmc-fill': isDark
+                ? 'rgba(255, 255, 255, 0.09)'
+                : `rgba(${inkRgb.r}, ${inkRgb.g}, ${inkRgb.b}, 0.065)`,
+            '--nmc-fill-hover': isDark
+                ? 'rgba(255, 255, 255, 0.145)'
+                : `rgba(${inkRgb.r}, ${inkRgb.g}, ${inkRgb.b}, 0.11)`,
+            '--nmc-subtle': isDark
+                ? 'rgba(255, 255, 255, 0.048)'
+                : `rgba(${inkRgb.r}, ${inkRgb.g}, ${inkRgb.b}, 0.036)`,
+            '--nmc-elevated': rgbToHex(elevatedRgb),
+            '--nmc-focus-bg': isDark ? 'rgba(255, 255, 255, 0.12)' : '#ffffff',
+            '--nmc-focus-border': `rgba(${accentRgb.r}, ${accentRgb.g}, ${accentRgb.b}, 0.42)`,
+            '--nmc-focus-ring': `rgba(${accentRgb.r}, ${accentRgb.g}, ${accentRgb.b}, 0.10)`,
+            '--nmc-ring-gap': style.bgColor,
+            '--nmc-placeholder-art': `linear-gradient(145deg, ${rgbToHex(artStartRgb)} 0%, ${rgbToHex(artEndRgb)} 100%)`,
+            '--nmc-placeholder-fg': rgbToHex(mutedRgb),
+            '--nmc-seek-fill': style.accentColor,
+            '--nmc-seek-track': isDark
+                ? 'rgba(255, 255, 255, 0.15)'
+                : `rgba(${inkRgb.r}, ${inkRgb.g}, ${inkRgb.b}, 0.13)`,
+            '--nmc-seek-track-hover': isDark
+                ? 'rgba(255, 255, 255, 0.22)'
+                : `rgba(${inkRgb.r}, ${inkRgb.g}, ${inkRgb.b}, 0.20)`,
+            '--nmc-lyric-dim': `rgba(${inkRgb.r}, ${inkRgb.g}, ${inkRgb.b}, 0.30)`,
+            '--nmc-avatar-bg': isDark
+                ? 'rgba(255, 255, 255, 0.12)'
+                : `rgba(${inkRgb.r}, ${inkRgb.g}, ${inkRgb.b}, 0.10)`,
+            '--nmc-dot-offline': isDark
+                ? 'rgba(255, 255, 255, 0.24)'
+                : `rgba(${inkRgb.r}, ${inkRgb.g}, ${inkRgb.b}, 0.22)`,
+            '--nmc-hairline': isDark
+                ? 'rgba(255, 255, 255, 0.085)'
+                : `rgba(${inkRgb.r}, ${inkRgb.g}, ${inkRgb.b}, 0.09)`,
+            '--nmc-hairline-strong': isDark
+                ? 'rgba(255, 255, 255, 0.13)'
+                : `rgba(${inkRgb.r}, ${inkRgb.g}, ${inkRgb.b}, 0.14)`,
+            '--nmc-font': resolveFloatingLyricsFontStack(style),
+            '--nmc-ball-bg': `rgba(${bgRgb.r}, ${bgRgb.g}, ${bgRgb.b}, ${ballAlpha})`,
+            '--nmc-ball-cover-bg': `linear-gradient(145deg, ${rgbToHex(accentLightRgb)} 0%, ${style.accentColor} 100%)`,
+        },
+    };
+}
+
+function normalizeUiUserPresets(rawList) {
+    if (!Array.isArray(rawList)) {
+        return [];
+    }
+    const normalized = [];
+    const seenIds = new Set();
+    for (const raw of rawList) {
+        if (!raw || typeof raw !== 'object') {
+            continue;
+        }
+        if (normalized.length >= MAX_UI_USER_PRESETS) {
+            break;
+        }
+        const id = isUserUiPresetId(raw.id) && !seenIds.has(raw.id)
+            ? raw.id
+            : generateUiPresetId();
+        seenIds.add(id);
+        const name = uniqueFloatingLyricsPresetName(raw.name || '我的界面', normalized);
+        const styleSource = raw.style && typeof raw.style === 'object' ? raw.style : raw;
+        normalized.push({
+            id,
+            name,
+            style: uiThemeStyleSnapshot(styleSource),
+        });
+    }
+    return normalized;
+}
+
+function parseImportedUiPresets(text, existingPresets = []) {
+    let data;
+    try {
+        data = JSON.parse(String(text || ''));
+    } catch {
+        throw new Error('文件不是有效的 JSON');
+    }
+    if (data?.format && data.format !== UI_THEME_PRESET_FORMAT) {
+        throw new Error('这不是本插件的界面主题美化方案文件');
+    }
+    const rawItems = Array.isArray(data)
+        ? data
+        : Array.isArray(data?.presets)
+            ? data.presets
+            : data?.style || data?.accentColor
+                ? [data]
+                : [];
+    if (!rawItems.length) {
+        throw new Error('文件中没有可导入的界面美化方案');
+    }
+    const combined = [...normalizeUiUserPresets(existingPresets)];
+    const imported = [];
+    for (const item of rawItems) {
+        if (!item || typeof item !== 'object') {
+            continue;
+        }
+        if (combined.length >= MAX_UI_USER_PRESETS) {
+            break;
+        }
+        let id = generateUiPresetId();
+        while (combined.some(entry => entry.id === id)) {
+            id = generateUiPresetId();
+        }
+        const name = uniqueFloatingLyricsPresetName(item.name || '导入界面', combined);
+        const styleSource = item.style && typeof item.style === 'object' ? item.style : item;
+        const entry = {
+            id,
+            name,
+            style: uiThemeStyleSnapshot(styleSource),
+        };
+        combined.push(entry);
+        imported.push(entry);
+    }
+    if (!imported.length) {
+        throw new Error(`最多只能保存 ${MAX_UI_USER_PRESETS} 套界面方案，请先删除旧方案后再导入`);
+    }
+    return { presets: combined, imported };
+}
+
+function currentUiUserPresets() {
+    extension_settings[EXTENSION_KEY] ||= {};
+    if (!Array.isArray(extension_settings[EXTENSION_KEY].uiCustomPresets)) {
+        extension_settings[EXTENSION_KEY].uiCustomPresets = [];
+    }
+    return extension_settings[EXTENSION_KEY].uiCustomPresets;
+}
+
+function findUserUiPreset(presetId) {
+    if (!isUserUiPresetId(presetId)) {
+        return null;
+    }
+    return currentUiUserPresets().find(item => item.id === presetId) || null;
+}
+
+function currentUiThemeStyle() {
+    extension_settings[EXTENSION_KEY] ||= {};
+    const normalized = normalizeUiThemeStyle(extension_settings[EXTENSION_KEY].uiStyle);
+    if (isUserUiPresetId(normalized.preset) && !findUserUiPreset(normalized.preset)) {
+        normalized.preset = 'custom';
+    }
+    extension_settings[EXTENSION_KEY].uiStyle = normalized;
+    return extension_settings[EXTENSION_KEY].uiStyle;
+}
+
+function applyUiVarsToNode(node, vars) {
+    if (!node || !vars) {
+        return;
+    }
+    for (const [prop, val] of Object.entries(vars)) {
+        node.style.setProperty(prop, val);
+    }
+}
+
+function clearUiVarsFromNode(node, vars) {
+    if (!node || !vars) {
+        return;
+    }
+    for (const prop of Object.keys(vars)) {
+        node.style.removeProperty(prop);
+    }
+}
+
+function syncUserCustomCssTag(cssText) {
+    const cleaned = sanitizeUiCustomCss(cssText);
+    let tag = element('nmcnativeUserCustomCss');
+    if (!cleaned) {
+        tag?.remove();
+        return;
+    }
+    if (!tag) {
+        tag = document.createElement('style');
+        tag.id = 'nmcnativeUserCustomCss';
+        document.head.append(tag);
+    }
+    if (tag.textContent !== cleaned) {
+        tag.textContent = cleaned;
+    }
+}
+
+function applyUiThemeStyle({ persist = true } = {}) {
+    const style = currentUiThemeStyle();
+    const computed = computeUiThemeCssVars(style);
+    const derivedTheme = computed.isDark ? 'dark' : 'light';
+    if (extension_settings[EXTENSION_KEY]) {
+        extension_settings[EXTENSION_KEY].uiTheme = derivedTheme;
+        if (persist) {
+            saveSettingsDebounced();
+        }
+    }
+    syncThemeNodes(derivedTheme);
+
+    const win = element('nmcnativeFloatingWindow');
+    if (win) {
+        win.style.colorScheme = derivedTheme;
+        applyUiVarsToNode(win, computed.vars);
+    }
+
+    const ball = element('nmcnativeFloatingBall');
+    if (ball) {
+        if (style.syncFloatingBall) {
+            ball.dataset.customUi = 'true';
+            applyUiVarsToNode(ball, computed.vars);
+        } else {
+            delete ball.dataset.customUi;
+            clearUiVarsFromNode(ball, computed.vars);
+        }
+    }
+
+    const dockedCore = document.querySelector('#netease-music-companion-native #nmcnativeDockedHost > .nmcnative-app-core')
+        || (element('nmcnativeAppCore')?.parentElement?.id === 'nmcnativeDockedHost' ? element('nmcnativeAppCore') : null);
+    const anyCore = element('nmcnativeAppCore');
+    if (anyCore) {
+        if (style.applyToDocked) {
+            anyCore.dataset.customDocked = 'true';
+            applyUiVarsToNode(anyCore, computed.vars);
+        } else {
+            delete anyCore.dataset.customDocked;
+            clearUiVarsFromNode(anyCore, computed.vars);
+        }
+    } else if (dockedCore && !style.applyToDocked) {
+        delete dockedCore.dataset.customDocked;
+        clearUiVarsFromNode(dockedCore, computed.vars);
+    }
+
+    syncUserCustomCssTag(style.customCss);
+    applyFloatingLyricsStyle();
+    renderFloatingLyricsStyleControls();
+    renderUiThemeStyleControls();
+}
+
+function clearUiPresetDeleteConfirm() {
+    state.uiPresetDeleteConfirmId = '';
+    if (state.uiPresetDeleteConfirmTimer) {
+        window.clearTimeout(state.uiPresetDeleteConfirmTimer);
+        state.uiPresetDeleteConfirmTimer = null;
+    }
+}
+
+function renderUiThemePresets() {
+    const container = element('nmcnativeUiPresets');
+    if (!container || container.children.length) {
+        return;
+    }
+    for (const preset of UI_THEME_STYLE_PRESETS) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'nmcnative-fl-preset-chip';
+        btn.dataset.uiPreset = preset.id;
+        btn.setAttribute('role', 'radio');
+        btn.setAttribute('aria-checked', 'false');
+        const dot = document.createElement('span');
+        dot.className = 'nmcnative-fl-preset-dot';
+        dot.style.background = preset.swatch;
+        dot.setAttribute('aria-hidden', 'true');
+        const text = document.createElement('span');
+        text.className = 'nmcnative-fl-preset-chip-text';
+        text.textContent = preset.label;
+        btn.append(dot, text);
+        btn.addEventListener('click', () => {
+            clearUiPresetDeleteConfirm();
+            closeUiPresetNameEditor();
+            const current = currentUiThemeStyle();
+            const nextPatch = {
+                ...preset.patch,
+                preset: preset.id,
+            };
+            if (preset.recommendedFont && current.fontPreset === 'system') {
+                nextPatch.fontPreset = preset.recommendedFont;
+            }
+            updateUiThemeStyle(nextPatch);
+        });
+        container.append(btn);
+    }
+}
+
+function renderUiUserPresets() {
+    const container = element('nmcnativeUiUserPresets');
+    const emptyHint = element('nmcnativeUiUserEmpty');
+    const exportBtn = element('nmcnativeUiExportPresets');
+    if (!container) {
+        return;
+    }
+    const userPresets = currentUiUserPresets();
+    const activePresetId = currentUiThemeStyle().preset;
+    container.replaceChildren();
+    container.hidden = userPresets.length === 0;
+    if (emptyHint) {
+        emptyHint.hidden = userPresets.length > 0;
+    }
+    if (exportBtn) {
+        exportBtn.hidden = userPresets.length === 0;
+    }
+    for (const preset of userPresets) {
+        const active = preset.id === activePresetId;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'nmcnative-fl-preset-chip';
+        btn.classList.toggle('active', active);
+        btn.dataset.uiUserPreset = preset.id;
+        btn.setAttribute('role', 'radio');
+        btn.setAttribute('aria-checked', String(active));
+        btn.title = `切换到我的界面方案：${preset.name}`;
+        const dot = document.createElement('span');
+        dot.className = 'nmcnative-fl-preset-dot';
+        dot.style.background = buildUiThemePresetSwatch(preset.style);
+        dot.setAttribute('aria-hidden', 'true');
+        const text = document.createElement('span');
+        text.className = 'nmcnative-fl-preset-chip-text';
+        text.textContent = preset.name;
+        btn.append(dot, text);
+        btn.addEventListener('click', () => {
+            clearUiPresetDeleteConfirm();
+            closeUiPresetNameEditor();
+            updateUiThemeStyle({
+                ...preset.style,
+                preset: preset.id,
+            });
+        });
+        container.append(btn);
+    }
+}
+
+function renderUiThemeStyleControls() {
+    renderUiThemePresets();
+    renderUiUserPresets();
+    const style = currentUiThemeStyle();
+
+    document.querySelectorAll('#nmcnativeUiPresets [data-ui-preset]').forEach(btn => {
+        const active = btn.dataset.uiPreset === style.preset;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-checked', String(active));
+    });
+
+    const activeUserPreset = findUserUiPreset(style.preset);
+    const userActions = element('nmcnativeUiUserActions');
+    const userState = element('nmcnativeUiUserState');
+    const updateBtn = element('nmcnativeUiUserUpdate');
+    const deleteBtn = element('nmcnativeUiUserDelete');
+    if (userActions) {
+        if (activeUserPreset) {
+            const modified = !uiThemeStylesMatch(style, activeUserPreset.style);
+            userActions.hidden = false;
+            if (userState) {
+                userState.textContent = modified
+                    ? `「${activeUserPreset.name}」有未保存的改动`
+                    : `当前界面：${activeUserPreset.name}`;
+                userState.dataset.modified = String(modified);
+            }
+            if (updateBtn) {
+                updateBtn.hidden = !modified;
+            }
+            if (deleteBtn) {
+                const confirming = state.uiPresetDeleteConfirmId === activeUserPreset.id;
+                deleteBtn.textContent = confirming ? '再点确认删除' : '删除';
+                deleteBtn.dataset.confirming = String(confirming);
+            }
+        } else {
+            userActions.hidden = true;
+            if (state.uiPresetDeleteConfirmId) {
+                clearUiPresetDeleteConfirm();
+            }
+        }
+    }
+
+    const colorBindings = [
+        ['nmcnativeUiAccentColor', 'nmcnativeUiAccentHex', style.accentColor],
+        ['nmcnativeUiBgColor', 'nmcnativeUiBgHex', style.bgColor],
+        ['nmcnativeUiInkColor', 'nmcnativeUiInkHex', style.inkColor],
+    ];
+    for (const [pickerId, hexId, hexValue] of colorBindings) {
+        const picker = element(pickerId);
+        if (picker) {
+            picker.value = hexValue;
+        }
+        const hexInput = element(hexId);
+        if (hexInput && document.activeElement !== hexInput) {
+            hexInput.value = hexValue.toUpperCase();
+        }
+    }
+
+    const opacitySlider = element('nmcnativeUiBgOpacity');
+    if (opacitySlider) {
+        opacitySlider.value = String(style.bgOpacity);
+    }
+    setText('nmcnativeUiBgOpacityVal', `${style.bgOpacity}%`);
+
+    const blurSlider = element('nmcnativeUiBlur');
+    if (blurSlider) {
+        blurSlider.value = String(style.backdropBlur);
+    }
+    setText('nmcnativeUiBlurVal', `${style.backdropBlur}px`);
+
+    const radiusSlider = element('nmcnativeUiRadius');
+    if (radiusSlider) {
+        radiusSlider.value = String(style.borderRadius);
+    }
+    setText('nmcnativeUiRadiusVal', `${style.borderRadius}px`);
+
+    const fontSelect = element('nmcnativeUiFontPreset');
+    if (fontSelect) {
+        fontSelect.value = style.fontPreset;
+    }
+    const customFontField = element('nmcnativeUiCustomFontField');
+    if (customFontField) {
+        customFontField.hidden = style.fontPreset !== 'custom';
+    }
+    const customFontInput = element('nmcnativeUiCustomFont');
+    if (customFontInput && document.activeElement !== customFontInput) {
+        customFontInput.value = style.customFont;
+    }
+
+    const wallpaperInput = element('nmcnativeUiWallpaperUrl');
+    if (wallpaperInput && document.activeElement !== wallpaperInput) {
+        wallpaperInput.value = style.wallpaperUrl.startsWith('data:image/')
+            ? '（已加载本地背景图片）'
+            : style.wallpaperUrl;
+    }
+    const clearWallpaperBtn = element('nmcnativeUiWallpaperClear');
+    if (clearWallpaperBtn) {
+        clearWallpaperBtn.hidden = !style.wallpaperUrl;
+    }
+
+    const syncBallBox = element('nmcnativeUiSyncBall');
+    if (syncBallBox) {
+        syncBallBox.checked = style.syncFloatingBall;
+    }
+    const applyDockedBox = element('nmcnativeUiApplyDocked');
+    if (applyDockedBox) {
+        applyDockedBox.checked = style.applyToDocked;
+    }
+    const customCssArea = element('nmcnativeUiCustomCss');
+    if (customCssArea && document.activeElement !== customCssArea) {
+        customCssArea.value = style.customCss;
+    }
+}
+
+function updateUiThemeStyle(patch = {}, { markCustom = false, resetAll = false } = {}) {
+    const base = resetAll ? { ...DEFAULT_UI_THEME_STYLE } : currentUiThemeStyle();
+    const activeUserPreset = resetAll ? null : findUserUiPreset(base.preset);
+    const merged = {
+        ...base,
+        ...patch,
+    };
+    if (markCustom && !('preset' in patch)) {
+        merged.preset = activeUserPreset ? activeUserPreset.id : 'custom';
+    }
+    extension_settings[EXTENSION_KEY].uiStyle = normalizeUiThemeStyle(merged);
+    applyUiThemeStyle({ persist: true });
+}
+
+function openUiThemeStylePanel() {
+    if (!panelVisible()) {
+        setFloatingWindowOpen(true);
+    }
+    activateTab('player');
+    const details = element('nmcnativeUiStyleDetails');
+    if (details) {
+        details.open = true;
+        const viewport = details.closest('.nmcnative-viewport');
+        if (viewport) {
+            const detailRect = details.getBoundingClientRect();
+            const viewportRect = viewport.getBoundingClientRect();
+            viewport.scrollTop = Math.max(0, viewport.scrollTop + detailRect.top - viewportRect.top - 10);
+        }
+    }
+}
+
+function suggestedNewUiPresetName() {
+    const existing = currentUiUserPresets();
+    return uniqueFloatingLyricsPresetName(`我的界面 ${existing.length + 1}`, existing);
+}
+
+function openUiPresetNameEditor(mode = 'create', presetId = '') {
+    const editor = element('nmcnativeUiNameEditor');
+    const input = element('nmcnativeUiNameInput');
+    const confirmBtn = element('nmcnativeUiNameConfirm');
+    if (!editor || !input) {
+        return;
+    }
+    clearUiPresetDeleteConfirm();
+    state.uiPresetEditorMode = mode;
+    state.uiPresetEditingId = presetId;
+    if (mode === 'rename') {
+        const target = findUserUiPreset(presetId);
+        if (!target) {
+            return;
+        }
+        input.value = target.name;
+        if (confirmBtn) {
+            confirmBtn.textContent = '改名';
+        }
+    } else {
+        input.value = suggestedNewUiPresetName();
+        if (confirmBtn) {
+            confirmBtn.textContent = '保存';
+        }
+    }
+    editor.hidden = false;
+    input.focus();
+    input.select();
+}
+
+function closeUiPresetNameEditor() {
+    state.uiPresetEditorMode = '';
+    state.uiPresetEditingId = '';
+    const editor = element('nmcnativeUiNameEditor');
+    if (editor) {
+        editor.hidden = true;
+    }
+}
+
+function saveCurrentAsUserUiPreset(rawName) {
+    const userPresets = currentUiUserPresets();
+    if (userPresets.length >= MAX_UI_USER_PRESETS) {
+        setMessage(`最多可保存 ${MAX_UI_USER_PRESETS} 套界面美化方案，请先删除旧方案。`, 'warning');
+        return null;
+    }
+    const style = currentUiThemeStyle();
+    let id = generateUiPresetId();
+    while (userPresets.some(item => item.id === id)) {
+        id = generateUiPresetId();
+    }
+    const name = uniqueFloatingLyricsPresetName(rawName || suggestedNewUiPresetName(), userPresets);
+    const snapshot = uiThemeStyleSnapshot(style);
+    const entry = { id, name, style: snapshot };
+    userPresets.push(entry);
+    extension_settings[EXTENSION_KEY].uiStyle = normalizeUiThemeStyle({
+        ...snapshot,
+        preset: id,
+    });
+    applyUiThemeStyle({ persist: true });
+    globalThis.toastr?.success?.(`已保存界面方案「${name}」`);
+    return entry;
+}
+
+function overwriteActiveUserUiPreset() {
+    const style = currentUiThemeStyle();
+    const target = findUserUiPreset(style.preset);
+    if (!target) {
+        return;
+    }
+    target.style = uiThemeStyleSnapshot(style);
+    saveSettingsDebounced();
+    renderUiThemeStyleControls();
+    globalThis.toastr?.success?.(`已更新界面方案「${target.name}」`);
+}
+
+function renameUserUiPreset(presetId, rawName) {
+    const target = findUserUiPreset(presetId);
+    if (!target) {
+        return;
+    }
+    const nextName = uniqueFloatingLyricsPresetName(
+        rawName || target.name,
+        currentUiUserPresets(),
+        target.id,
+    );
+    target.name = nextName;
+    saveSettingsDebounced();
+    renderUiThemeStyleControls();
+    globalThis.toastr?.success?.(`界面方案已重命名为「${nextName}」`);
+}
+
+function submitUiPresetNameEditor() {
+    const input = element('nmcnativeUiNameInput');
+    const rawName = input?.value.trim() || '';
+    const mode = state.uiPresetEditorMode;
+    const targetId = state.uiPresetEditingId;
+    closeUiPresetNameEditor();
+    if (mode === 'rename' && targetId) {
+        renameUserUiPreset(targetId, rawName);
+    } else {
+        saveCurrentAsUserUiPreset(rawName);
+    }
+}
+
+function handleDeleteActiveUserUiPreset() {
+    const style = currentUiThemeStyle();
+    const target = findUserUiPreset(style.preset);
+    if (!target) {
+        return;
+    }
+    if (state.uiPresetDeleteConfirmId !== target.id) {
+        clearUiPresetDeleteConfirm();
+        state.uiPresetDeleteConfirmId = target.id;
+        renderUiThemeStyleControls();
+        state.uiPresetDeleteConfirmTimer = window.setTimeout(() => {
+            state.uiPresetDeleteConfirmId = '';
+            state.uiPresetDeleteConfirmTimer = null;
+            renderUiThemeStyleControls();
+        }, 3200);
+        return;
+    }
+    const removedName = target.name;
+    clearUiPresetDeleteConfirm();
+    closeUiPresetNameEditor();
+    extension_settings[EXTENSION_KEY].uiCustomPresets = currentUiUserPresets()
+        .filter(item => item.id !== target.id);
+    extension_settings[EXTENSION_KEY].uiStyle = normalizeUiThemeStyle({
+        ...style,
+        preset: 'custom',
+    });
+    saveSettingsDebounced();
+    renderUiThemeStyleControls();
+    globalThis.toastr?.info?.(`已删除界面方案「${removedName}」`);
+}
+
+function exportUserUiPresets() {
+    const presets = currentUiUserPresets();
+    if (!presets.length) {
+        return;
+    }
+    downloadJson('网易云界面美化方案.json', {
+        format: UI_THEME_PRESET_FORMAT,
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        presets: presets.map(item => ({
+            name: item.name,
+            style: uiThemeStyleSnapshot(item.style),
+        })),
+    });
+}
+
+async function importUserUiPresetsFromFile(file) {
+    if (!file) {
+        return;
+    }
+    const text = await file.text();
+    const { presets, imported } = parseImportedUiPresets(text, currentUiUserPresets());
+    extension_settings[EXTENSION_KEY].uiCustomPresets = presets;
+    const latest = imported[imported.length - 1];
+    if (latest) {
+        extension_settings[EXTENSION_KEY].uiStyle = normalizeUiThemeStyle({
+            ...latest.style,
+            preset: latest.id,
+        });
+    }
+    applyUiThemeStyle({ persist: true });
+    globalThis.toastr?.success?.(`已导入 ${imported.length} 套界面美化方案`);
+}
+
+async function readLocalWallpaperAsDataUrl(file) {
+    if (!file || !file.type.startsWith('image/')) {
+        throw new Error('请选择图片文件');
+    }
+    const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('读取图片失败'));
+        reader.readAsDataURL(file);
+    });
+    const img = await new Promise((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error('无法解析所选图片'));
+        image.src = dataUrl;
+    });
+    const maxEdge = 880;
+    const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const width = Math.max(1, Math.round((img.naturalWidth || 400) * scale));
+    const height = Math.max(1, Math.round((img.naturalHeight || 400) * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+        throw new Error('浏览器不支持压缩背景图');
+    }
+    ctx.drawImage(img, 0, 0, width, height);
+    let compressed = canvas.toDataURL('image/webp', 0.82);
+    if (!compressed.startsWith('data:image/webp')) {
+        compressed = canvas.toDataURL('image/jpeg', 0.82);
+    }
+    if (compressed.length > UI_THEME_WALLPAPER_MAX_CHARS) {
+        compressed = canvas.toDataURL('image/jpeg', 0.65);
+    }
+    return sanitizeUiWallpaperUrl(compressed);
+}
+
+function bindUiThemeStyleEvents() {
+    element('nmcnativeUiReset')?.addEventListener('click', () => {
+        clearUiPresetDeleteConfirm();
+        closeUiPresetNameEditor();
+        updateUiThemeStyle({}, { resetAll: true });
+    });
+    element('nmcnativeUiSaveNewBtn')?.addEventListener('click', () => {
+        if (state.uiPresetEditorMode === 'create' && !element('nmcnativeUiNameEditor')?.hidden) {
+            closeUiPresetNameEditor();
+            return;
+        }
+        openUiPresetNameEditor('create');
+    });
+    element('nmcnativeUiNameConfirm')?.addEventListener('click', () => {
+        submitUiPresetNameEditor();
+    });
+    element('nmcnativeUiNameCancel')?.addEventListener('click', () => {
+        closeUiPresetNameEditor();
+    });
+    element('nmcnativeUiNameInput')?.addEventListener('keydown', event => {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            submitUiPresetNameEditor();
+        } else if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            closeUiPresetNameEditor();
+        }
+    });
+    element('nmcnativeUiUserUpdate')?.addEventListener('click', () => {
+        overwriteActiveUserUiPreset();
+    });
+    element('nmcnativeUiUserRename')?.addEventListener('click', () => {
+        const active = findUserUiPreset(currentUiThemeStyle().preset);
+        if (active) {
+            openUiPresetNameEditor('rename', active.id);
+        }
+    });
+    element('nmcnativeUiUserDelete')?.addEventListener('click', () => {
+        handleDeleteActiveUserUiPreset();
+    });
+    element('nmcnativeUiExportPresets')?.addEventListener('click', () => {
+        exportUserUiPresets();
+    });
+    element('nmcnativeUiImportPresets')?.addEventListener('click', () => {
+        element('nmcnativeUiImportFile')?.click();
+    });
+    element('nmcnativeUiImportFile')?.addEventListener('change', event => {
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        if (!file) {
+            return;
+        }
+        void importUserUiPresetsFromFile(file).catch(error => {
+            setMessage(error?.message || '导入界面美化方案失败', 'error');
+        });
+    });
+
+    const bindColorPair = (pickerId, hexId, key) => {
+        element(pickerId)?.addEventListener('input', event => {
+            updateUiThemeStyle({ [key]: event.target.value }, { markCustom: true });
+        });
+        const hexInput = element(hexId);
+        hexInput?.addEventListener('input', event => {
+            const raw = event.target.value.trim();
+            if (/^#?[0-9a-fA-F]{6}$/.test(raw)) {
+                updateUiThemeStyle({ [key]: normalizeHexColor(raw) }, { markCustom: true });
+            }
+        });
+        hexInput?.addEventListener('change', event => {
+            const normalized = normalizeHexColor(event.target.value, currentUiThemeStyle()[key]);
+            event.target.value = normalized.toUpperCase();
+            updateUiThemeStyle({ [key]: normalized }, { markCustom: true });
+        });
+    };
+    bindColorPair('nmcnativeUiAccentColor', 'nmcnativeUiAccentHex', 'accentColor');
+    bindColorPair('nmcnativeUiBgColor', 'nmcnativeUiBgHex', 'bgColor');
+    bindColorPair('nmcnativeUiInkColor', 'nmcnativeUiInkHex', 'inkColor');
+
+    element('nmcnativeUiBgOpacity')?.addEventListener('input', event => {
+        updateUiThemeStyle({ bgOpacity: Number(event.target.value) }, { markCustom: true });
+    });
+    element('nmcnativeUiBlur')?.addEventListener('input', event => {
+        updateUiThemeStyle({ backdropBlur: Number(event.target.value) }, { markCustom: true });
+    });
+    element('nmcnativeUiRadius')?.addEventListener('input', event => {
+        updateUiThemeStyle({ borderRadius: Number(event.target.value) }, { markCustom: true });
+    });
+    element('nmcnativeUiFontPreset')?.addEventListener('change', event => {
+        updateUiThemeStyle({ fontPreset: event.target.value }, { markCustom: true });
+    });
+    element('nmcnativeUiCustomFont')?.addEventListener('input', event => {
+        updateUiThemeStyle({ customFont: event.target.value, fontPreset: 'custom' }, { markCustom: true });
+    });
+
+    element('nmcnativeUiWallpaperUrl')?.addEventListener('change', event => {
+        const raw = event.target.value.trim();
+        if (raw === '（已加载本地背景图片）') {
+            return;
+        }
+        if (raw && !sanitizeUiWallpaperUrl(raw)) {
+            setMessage('背景图片地址仅支持 https:// 图片链接、酒馆站内 / 路径，或点击「选图」上传本地图片。', 'warning');
+            renderUiThemeStyleControls();
+            return;
+        }
+        updateUiThemeStyle({ wallpaperUrl: raw }, { markCustom: true });
+    });
+    element('nmcnativeUiWallpaperPick')?.addEventListener('click', () => {
+        element('nmcnativeUiWallpaperFile')?.click();
+    });
+    element('nmcnativeUiWallpaperFile')?.addEventListener('change', event => {
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        if (!file) {
+            return;
+        }
+        void readLocalWallpaperAsDataUrl(file)
+            .then(dataUrl => {
+                if (!dataUrl) {
+                    throw new Error('所选图片体积过大或格式不受支持');
+                }
+                const current = currentUiThemeStyle();
+                updateUiThemeStyle({
+                    wallpaperUrl: dataUrl,
+                    bgOpacity: current.bgOpacity > 88 ? 78 : current.bgOpacity,
+                }, { markCustom: true });
+            })
+            .catch(error => {
+                setMessage(error?.message || '读取本地背景图失败', 'error');
+            });
+    });
+    element('nmcnativeUiWallpaperClear')?.addEventListener('click', () => {
+        updateUiThemeStyle({ wallpaperUrl: '' }, { markCustom: true });
+    });
+
+    element('nmcnativeUiSyncBall')?.addEventListener('change', event => {
+        updateUiThemeStyle({ syncFloatingBall: event.target.checked }, { markCustom: true });
+    });
+    element('nmcnativeUiApplyDocked')?.addEventListener('change', event => {
+        updateUiThemeStyle({ applyToDocked: event.target.checked }, { markCustom: true });
+    });
+
+    let cssTimer = null;
+    element('nmcnativeUiCustomCss')?.addEventListener('input', event => {
+        window.clearTimeout(cssTimer);
+        const rawCss = event.target.value;
+        cssTimer = window.setTimeout(() => {
+            updateUiThemeStyle({ customCss: rawCss }, { markCustom: true });
+        }, 260);
     });
 }
 
@@ -8319,6 +9482,18 @@ function injectStyles() {
             --nmc-hairline-strong: color-mix(in srgb, var(--SmartThemeBorderColor, #666) 50%, transparent);
             color: var(--nmc-ink);
         }
+        #netease-music-companion-native .nmcnative-app-core[data-custom-docked="true"] {
+            padding: 10px 12px 6px;
+            margin-top: 6px;
+            border-radius: var(--nmc-win-radius, 18px);
+            border: 1px solid var(--nmc-shell-border, rgba(128, 128, 138, .22));
+            background: var(--nmc-win-bg, var(--nmc-canvas));
+            background-size: cover;
+            background-position: center;
+            backdrop-filter: var(--nmc-win-blur, none);
+            -webkit-backdrop-filter: var(--nmc-win-blur, none);
+            font-family: var(--nmc-font, inherit);
+        }
         #netease-music-companion-native .nmcnative-app-core .nmcnative-viewport {
             padding: 8px 2px 10px;
         }
@@ -8383,10 +9558,12 @@ function injectStyles() {
             display: flex;
             flex-direction: column;
             border: 1px solid var(--nmc-shell-border);
-            border-radius: 24px;
-            background: var(--nmc-canvas);
-            backdrop-filter: blur(30px) saturate(185%);
-            -webkit-backdrop-filter: blur(30px) saturate(185%);
+            border-radius: var(--nmc-win-radius, 24px);
+            background: var(--nmc-win-bg, var(--nmc-canvas));
+            background-size: cover;
+            background-position: center;
+            backdrop-filter: var(--nmc-win-blur, blur(30px) saturate(185%));
+            -webkit-backdrop-filter: var(--nmc-win-blur, blur(30px) saturate(185%));
             box-shadow: var(--nmc-shell-shadow);
             font-family: var(--nmc-font);
             color: var(--nmc-ink);
@@ -8631,8 +9808,16 @@ function injectStyles() {
                 0 2px 10px rgba(0, 0, 0, .35);
             color: #f5f5f7;
         }
+        .nmcnative-floating-ball[data-custom-ui="true"] {
+            border-color: var(--nmc-shell-border, rgba(15, 23, 42, .09));
+            background: var(--nmc-ball-bg, rgba(255, 255, 255, .9));
+            backdrop-filter: var(--nmc-win-blur, blur(24px) saturate(180%));
+            -webkit-backdrop-filter: var(--nmc-win-blur, blur(24px) saturate(180%));
+            color: var(--nmc-ink, #1d1d1f);
+            font-family: var(--nmc-font, -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif);
+        }
         .nmcnative-floating-ball[data-window-open="true"] {
-            border-color: rgba(250, 35, 59, .38);
+            border-color: var(--nmc-focus-border, rgba(250, 35, 59, .38));
         }
         @media (hover: hover) {
             .nmcnative-floating-ball:hover {
@@ -8665,10 +9850,10 @@ function injectStyles() {
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            background: linear-gradient(145deg, #ff758c 0%, #fa233b 100%);
+            background: var(--nmc-ball-cover-bg, linear-gradient(145deg, #ff758c 0%, #fa233b 100%));
             color: #ffffff;
             font-size: .78rem;
-            box-shadow: 0 3px 8px rgba(250, 35, 59, .24);
+            box-shadow: 0 3px 8px var(--nmc-rose-soft, rgba(250, 35, 59, .24));
         }
         .nmcnative-floating-ball .nmcnative-ball-cover img {
             width: 100%;
@@ -8707,7 +9892,7 @@ function injectStyles() {
             width: 2px;
             height: 9px;
             border-radius: 2px;
-            background: #fa233b;
+            background: var(--nmc-rose, #fa233b);
             transform-origin: bottom;
             animation: nmcnative-eq-bar .85s ease-in-out infinite alternate;
         }
@@ -8931,7 +10116,7 @@ function injectStyles() {
         .nmcnative-app-core .nmcnative-disc {
             width: 140px;
             height: 140px;
-            border-radius: 20px;
+            border-radius: var(--nmc-disc-radius, 20px);
             overflow: hidden;
             display: flex;
             align-items: center;
@@ -10632,10 +11817,28 @@ function injectStyles() {
             gap: 5px;
             margin-left: auto;
         }
-        .nmcnative-app-core #nmcnativeFlUserDelete[data-confirming="true"] {
+        .nmcnative-app-core #nmcnativeFlUserDelete[data-confirming="true"],
+        .nmcnative-app-core #nmcnativeUiUserDelete[data-confirming="true"] {
             background: rgba(255, 59, 48, .16) !important;
             color: var(--nmc-danger) !important;
             font-weight: 700;
+        }
+        .nmcnative-app-core .nmcnative-ui-wallpaper-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .nmcnative-app-core .nmcnative-ui-wallpaper-row input[type="text"] {
+            flex: 1;
+            min-width: 0;
+        }
+        .nmcnative-app-core .nmcnative-ui-css-area {
+            min-height: 84px;
+            padding: 8px 10px;
+            font-family: "SF Mono", Consolas, monospace;
+            font-size: .73rem;
+            line-height: 1.48;
+            resize: vertical;
         }
         .nmcnative-app-core .nmcnative-fl-color-grid {
             display: grid;
@@ -11694,6 +12897,149 @@ function panelHtml() {
                                     </div>
                                 </details>
 
+                                <details id="nmcnativeUiStyleDetails" class="nmcnative-sheet">
+                                    <summary>界面主题美化</summary>
+                                    <div class="nmcnative-sheet-body nmcnative-fl-customizer">
+                                        <div class="nmcnative-fl-head-bar">
+                                            <span class="nmcnative-note">自由定制音乐面板配色、毛玻璃、字体、背景图与 CSS</span>
+                                            <div class="nmcnative-fl-head-actions">
+                                                <button id="nmcnativeUiReset" class="nmcnative-btn-mini" type="button">恢复默认</button>
+                                            </div>
+                                        </div>
+
+                                        <div class="nmcnative-fl-block">
+                                            <span class="nmcnative-fl-label">一键主题</span>
+                                            <div id="nmcnativeUiPresets" class="nmcnative-fl-presets" role="radiogroup" aria-label="界面内置主题"></div>
+                                        </div>
+
+                                        <div class="nmcnative-fl-block nmcnative-fl-user-block">
+                                            <div class="nmcnative-fl-row-head">
+                                                <span class="nmcnative-fl-label">我的界面方案</span>
+                                                <div class="nmcnative-fl-head-links">
+                                                    <button id="nmcnativeUiImportPresets" class="nmcnative-link-btn nmcnative-fl-mini-link" type="button" title="从 JSON 文件导入界面美化方案">导入</button>
+                                                    <button id="nmcnativeUiExportPresets" class="nmcnative-link-btn nmcnative-fl-mini-link" type="button" title="导出已保存的界面美化方案" hidden>导出</button>
+                                                    <button id="nmcnativeUiSaveNewBtn" class="nmcnative-btn-mini nmcnative-fl-save-pill" type="button"><i class="fa-solid fa-plus" aria-hidden="true"></i><span>保存当前</span></button>
+                                                </div>
+                                            </div>
+                                            <div id="nmcnativeUiNameEditor" class="nmcnative-fl-name-editor" hidden>
+                                                <input id="nmcnativeUiNameInput" type="text" maxlength="24" spellcheck="false" placeholder="输入界面方案名称..." aria-label="界面美化方案名称">
+                                                <button id="nmcnativeUiNameConfirm" class="nmcnative-btn-mini nmcnative-btn-ink" type="button">保存</button>
+                                                <button id="nmcnativeUiNameCancel" class="nmcnative-btn-mini" type="button">取消</button>
+                                            </div>
+                                            <div id="nmcnativeUiUserPresets" class="nmcnative-fl-presets" role="radiogroup" aria-label="用户保存的界面美化方案" hidden></div>
+                                            <p id="nmcnativeUiUserEmpty" class="nmcnative-fl-user-empty">调好下方界面配色、背景图或圆角后，点右上角「+ 保存当前」即可存为自己的专属皮肤</p>
+                                            <div id="nmcnativeUiUserActions" class="nmcnative-fl-user-actions" hidden>
+                                                <span id="nmcnativeUiUserState" class="nmcnative-fl-user-state"></span>
+                                                <div class="nmcnative-fl-user-btns">
+                                                    <button id="nmcnativeUiUserUpdate" class="nmcnative-btn-mini nmcnative-btn-ink" type="button" hidden>覆盖保存</button>
+                                                    <button id="nmcnativeUiUserRename" class="nmcnative-btn-mini" type="button">重命名</button>
+                                                    <button id="nmcnativeUiUserDelete" class="nmcnative-btn-mini nmcnative-text-danger" type="button">删除</button>
+                                                </div>
+                                            </div>
+                                            <input id="nmcnativeUiImportFile" type="file" accept=".json,application/json" hidden>
+                                        </div>
+
+                                        <div class="nmcnative-fl-block">
+                                            <span class="nmcnative-fl-label">配色与毛玻璃</span>
+                                            <div class="nmcnative-fl-color-grid">
+                                                <div class="nmcnative-fl-color-cell">
+                                                    <span class="nmcnative-fl-color-name">主题强调色</span>
+                                                    <div class="nmcnative-fl-swatch-row">
+                                                        <input id="nmcnativeUiAccentColor" type="color" value="#fa233b" aria-label="主题强调色">
+                                                        <input id="nmcnativeUiAccentHex" class="nmcnative-fl-hex" type="text" maxlength="7" spellcheck="false" value="#FA233B" aria-label="主题强调色值">
+                                                    </div>
+                                                </div>
+                                                <div class="nmcnative-fl-color-cell">
+                                                    <span class="nmcnative-fl-color-name">面板底色</span>
+                                                    <div class="nmcnative-fl-swatch-row">
+                                                        <input id="nmcnativeUiBgColor" type="color" value="#ffffff" aria-label="面板底色">
+                                                        <input id="nmcnativeUiBgHex" class="nmcnative-fl-hex" type="text" maxlength="7" spellcheck="false" value="#FFFFFF" aria-label="面板底色值">
+                                                    </div>
+                                                </div>
+                                                <div class="nmcnative-fl-color-cell">
+                                                    <span class="nmcnative-fl-color-name">主文字色</span>
+                                                    <div class="nmcnative-fl-swatch-row">
+                                                        <input id="nmcnativeUiInkColor" type="color" value="#1d1d1f" aria-label="主文字颜色">
+                                                        <input id="nmcnativeUiInkHex" class="nmcnative-fl-hex" type="text" maxlength="7" spellcheck="false" value="#1D1D1F" aria-label="主文字色值">
+                                                    </div>
+                                                </div>
+                                            </div>
+                                            <div class="nmcnative-fl-sliders">
+                                                <div class="nmcnative-fl-slider-row">
+                                                    <div class="nmcnative-fl-slider-meta">
+                                                        <label for="nmcnativeUiBgOpacity">面板不透明度</label>
+                                                        <span id="nmcnativeUiBgOpacityVal" class="nmcnative-fl-val">94%</span>
+                                                    </div>
+                                                    <input id="nmcnativeUiBgOpacity" class="nmcnative-fl-range" type="range" min="35" max="100" step="1" value="94">
+                                                </div>
+                                                <div class="nmcnative-fl-slider-row">
+                                                    <div class="nmcnative-fl-slider-meta">
+                                                        <label for="nmcnativeUiBlur">毛玻璃模糊度</label>
+                                                        <span id="nmcnativeUiBlurVal" class="nmcnative-fl-val">30px</span>
+                                                    </div>
+                                                    <input id="nmcnativeUiBlur" class="nmcnative-fl-range" type="range" min="0" max="40" step="1" value="30">
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <div class="nmcnative-sub-divider"></div>
+
+                                        <div class="nmcnative-fl-block">
+                                            <span class="nmcnative-fl-label">字体、圆角与背景壁纸</span>
+                                            <div class="nmcnative-grid">
+                                                <div class="nmcnative-field">
+                                                    <label for="nmcnativeUiFontPreset">界面字体</label>
+                                                    <select id="nmcnativeUiFontPreset">
+                                                        <option value="system">系统默认无衬线</option>
+                                                        <option value="rounded">圆润幼圆 / 等线</option>
+                                                        <option value="song">典雅宋体 / 明朝</option>
+                                                        <option value="kai">温润楷体 / 手写</option>
+                                                        <option value="fangsong">清秀仿宋 / 古风</option>
+                                                        <option value="serif">映画西文衬线</option>
+                                                        <option value="mono">等宽极客代码体</option>
+                                                        <option value="custom">自定义字体...</option>
+                                                    </select>
+                                                </div>
+                                                <div class="nmcnative-fl-slider-row">
+                                                    <div class="nmcnative-fl-slider-meta">
+                                                        <label for="nmcnativeUiRadius">窗口与封面圆角</label>
+                                                        <span id="nmcnativeUiRadiusVal" class="nmcnative-fl-val">24px</span>
+                                                    </div>
+                                                    <input id="nmcnativeUiRadius" class="nmcnative-fl-range" type="range" min="0" max="32" step="1" value="24">
+                                                </div>
+                                                <div id="nmcnativeUiCustomFontField" class="nmcnative-field nmcnative-field-wide" hidden>
+                                                    <label for="nmcnativeUiCustomFont">自定义界面字体（多个用逗号分隔）</label>
+                                                    <input id="nmcnativeUiCustomFont" type="text" maxlength="120" spellcheck="false" placeholder="如：霞鹜文楷, LXGW WenKai, HarmonyOS Sans SC">
+                                                </div>
+                                                <div class="nmcnative-field nmcnative-field-wide">
+                                                    <label for="nmcnativeUiWallpaperUrl">背景壁纸（可填 https 图片链接，或点「选图」上传本地图，调低不透明度更透亮）</label>
+                                                    <div class="nmcnative-ui-wallpaper-row">
+                                                        <input id="nmcnativeUiWallpaperUrl" type="text" spellcheck="false" placeholder="https://... 或点右侧选本地图片">
+                                                        <button id="nmcnativeUiWallpaperPick" class="nmcnative-btn-mini" type="button">选图</button>
+                                                        <button id="nmcnativeUiWallpaperClear" class="nmcnative-btn-mini nmcnative-text-danger" type="button" hidden>清除</button>
+                                                    </div>
+                                                    <input id="nmcnativeUiWallpaperFile" type="file" accept="image/*" hidden>
+                                                </div>
+                                            </div>
+                                            <label class="nmcnative-toggle">
+                                                <input id="nmcnativeUiSyncBall" type="checkbox" checked>
+                                                <span>同步美化桌面迷你悬浮球（胶囊配色与强调色跟随当前主题）</span>
+                                            </label>
+                                            <label class="nmcnative-toggle">
+                                                <input id="nmcnativeUiApplyDocked" type="checkbox">
+                                                <span>同时应用到酒馆侧边栏内嵌面板（关闭时保持酒馆原生外观）</span>
+                                            </label>
+                                        </div>
+
+                                        <div class="nmcnative-sub-divider"></div>
+
+                                        <div class="nmcnative-fl-block">
+                                            <span class="nmcnative-fl-label">进阶自定义 CSS（可选，随方案一起保存）</span>
+                                            <textarea id="nmcnativeUiCustomCss" class="nmcnative-ui-css-area" rows="3" spellcheck="false" placeholder="例如：.nmcnative-floating-window .nmcnative-disc { border-radius: 50%; }"></textarea>
+                                        </div>
+                                    </div>
+                                </details>
+
                                 <details class="nmcnative-sheet">
                                     <summary>歌曲评论</summary>
                                     <div class="nmcnative-sheet-body">
@@ -12052,6 +13398,7 @@ function ensureFloatingWindow() {
                 <span id="nmcnativeStatusDot" class="nmcnative-status-dot" aria-label="登录状态"></span>
                 <span id="nmcnativeHeaderStatus" class="nmcnative-header-status" data-online="false">未登录</span>
                 <button id="nmcnativeFloatingLogsBtn" class="nmcnative-theme-toggle nmcnative-log-toggle" type="button" title="运行日志" aria-label="运行日志"><i class="fa-solid fa-clipboard-list" aria-hidden="true"></i><span class="nmcnative-log-badge" data-nmcnative-log-badge hidden>0</span></button>
+                <button id="nmcnativeUiStyleBtn" class="nmcnative-theme-toggle" type="button" title="定制界面美化" aria-label="定制界面美化"><i class="fa-solid fa-palette" aria-hidden="true"></i></button>
                 <button id="nmcnativeThemeToggle" class="nmcnative-theme-toggle" type="button" title="切换到黑夜模式" aria-label="切换到黑夜模式" aria-pressed="false"><i class="fa-solid fa-moon" aria-hidden="true"></i></button>
                 <button id="nmcnativeCloseFloatingBtn" class="nmcnative-win-close" type="button" title="收起悬浮窗" aria-label="收起悬浮窗"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
             </div>
@@ -12105,6 +13452,10 @@ function ensureFloatingWindow() {
         saveSettingsDebounced();
     });
 
+    win.querySelector('#nmcnativeUiStyleBtn')?.addEventListener('click', event => {
+        event.stopPropagation();
+        openUiThemeStylePanel();
+    });
     win.querySelector('#nmcnativeThemeToggle')?.addEventListener('click', event => {
         event.stopPropagation();
         const current = win.dataset.nmcTheme;
@@ -12551,6 +13902,7 @@ function cleanupExternalEntries() {
     element('nmcnativeFloatingLyricsPanel')?.remove();
     element('nmcnativeLogWindow')?.remove();
     element('nmcnativeJsonRetryDialog')?.remove();
+    element('nmcnativeUserCustomCss')?.remove();
 }
 
 function updateActiveLabel() {
@@ -12619,6 +13971,8 @@ function bindEvents() {
     renderPromptEditor();
     bindFloatingLyricsStyleEvents();
     renderFloatingLyricsStyleControls();
+    bindUiThemeStyleEvents();
+    renderUiThemeStyleControls();
     const openFloatingBtn = element('nmcnativeOpenFloatingBtn');
     if (openFloatingBtn) {
         bindInteractiveActivate(openFloatingBtn, () => toggleFloatingWindow());
@@ -13295,7 +14649,7 @@ async function initializePanel() {
     element('nmcnativeTogetherIncludeLyrics').checked = extension_settings[EXTENSION_KEY].includeTogetherLyrics;
     updateLyricOptionControls();
     syncExternalEntries();
-    applyUiTheme(extension_settings[EXTENSION_KEY].uiTheme, { persist: false });
+    applyUiThemeStyle({ persist: false });
     applyCharacterNameCopy();
     renderFloatingLyrics();
     activateTab(extension_settings[EXTENSION_KEY].activeTab, { persist: false });
