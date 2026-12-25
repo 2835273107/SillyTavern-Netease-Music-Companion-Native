@@ -825,6 +825,7 @@ const state = {
     uiPresetEditingId: '',
     uiPresetDeleteConfirmId: '',
     uiPresetDeleteConfirmTimer: null,
+    settingsSubtab: 'account',
 };
 
 function initializeSettings() {
@@ -1730,7 +1731,6 @@ function setBusy(isBusy, label = '处理中...') {
     const exemptIds = new Set([
         'nmcnativeCloseQr',
         'nmcnativeThemeToggle',
-        'nmcnativeUiStyleBtn',
         'nmcnativeCloseFloatingBtn',
         'nmcnativeOpenFloatingBtn',
         'nmcnativeDockBackBtn',
@@ -2881,6 +2881,7 @@ function renderTogetherIssueBanner(node, issue) {
         btn.textContent = issue.action.label;
         btn.addEventListener('click', () => {
             if (issue.action.id === 'goto-account') {
+                activateSettingsSubtab('account');
                 activateTab('account', { userInitiated: true });
             } else if (issue.action.id === 'switch-local') {
                 const modeSelect = element('nmcnativeTogetherMode');
@@ -4034,21 +4035,25 @@ async function importUserFloatingLyricsPresetsFromFile(file) {
     globalThis.toastr?.success?.(`已导入 ${imported.length} 套歌词美化方案`);
 }
 
+function activateSettingsSubtab(subtab) {
+    const selected = ['account', 'ui', 'lyrics'].includes(subtab) ? subtab : 'account';
+    state.settingsSubtab = selected;
+    document.querySelectorAll('[data-nmcnative-settings-tab]').forEach(btn => {
+        const active = btn.dataset.nmcnativeSettingsTab === selected;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', String(active));
+    });
+    document.querySelectorAll('[data-nmcnative-settings-panel]').forEach(panel => {
+        panel.dataset.active = String(panel.dataset.nmcnativeSettingsPanel === selected);
+    });
+}
+
 function openFloatingLyricsStylePanel() {
     if (!panelVisible()) {
         setFloatingWindowOpen(true);
     }
-    activateTab('player');
-    const details = element('nmcnativeFloatingLyricsStyleDetails');
-    if (details) {
-        details.open = true;
-        const viewport = details.closest('.nmcnative-viewport');
-        if (viewport) {
-            const detailRect = details.getBoundingClientRect();
-            const viewportRect = viewport.getBoundingClientRect();
-            viewport.scrollTop = Math.max(0, viewport.scrollTop + detailRect.top - viewportRect.top - 10);
-        }
-    }
+    activateSettingsSubtab('lyrics');
+    activateTab('account', { userInitiated: true });
 }
 
 function bindFloatingLyricsStyleEvents() {
@@ -4711,100 +4716,120 @@ function clearUiPresetDeleteConfirm() {
     }
 }
 
-function renderUiThemePresets() {
-    const container = element('nmcnativeUiPresets');
-    if (!container || container.children.length) {
-        return;
+function createUiThemePreviewCard({ id, label, accentColor, bgColor, inkColor, isUser = false, active = false, onClick }) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'nmcnative-theme-card';
+    card.classList.toggle('active', active);
+    if (isUser) {
+        card.dataset.uiUserPreset = id;
+    } else {
+        card.dataset.uiPreset = id;
     }
-    for (const preset of UI_THEME_STYLE_PRESETS) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'nmcnative-fl-preset-chip';
-        btn.dataset.uiPreset = preset.id;
-        btn.setAttribute('role', 'radio');
-        btn.setAttribute('aria-checked', 'false');
-        const dot = document.createElement('span');
-        dot.className = 'nmcnative-fl-preset-dot';
-        dot.style.background = preset.swatch;
-        dot.setAttribute('aria-hidden', 'true');
-        const text = document.createElement('span');
-        text.className = 'nmcnative-fl-preset-chip-text';
-        text.textContent = preset.label;
-        btn.append(dot, text);
-        btn.addEventListener('click', () => {
-            clearUiPresetDeleteConfirm();
-            closeUiPresetNameEditor();
-            const current = currentUiThemeStyle();
-            const nextPatch = {
-                ...preset.patch,
-                preset: preset.id,
-            };
-            if (preset.recommendedFont && current.fontPreset === 'system') {
-                nextPatch.fontPreset = preset.recommendedFont;
-            }
-            updateUiThemeStyle(nextPatch);
-        });
-        container.append(btn);
-    }
+    card.setAttribute('role', 'radio');
+    card.setAttribute('aria-checked', String(active));
+    card.title = label;
+
+    const preview = document.createElement('span');
+    preview.className = 'nmcnative-theme-mini';
+    preview.setAttribute('aria-hidden', 'true');
+    const bgRgb = hexToRgb(bgColor);
+    const inkRgb = hexToRgb(inkColor);
+    const accRgb = hexToRgb(accentColor);
+    const dark = (0.299 * bgRgb.r + 0.587 * bgRgb.g + 0.114 * bgRgb.b) / 255 < 0.5;
+    preview.style.background = bgColor;
+    preview.style.borderColor = dark ? 'rgba(255, 255, 255, 0.13)' : 'rgba(15, 23, 42, 0.09)';
+
+    const cover = document.createElement('span');
+    cover.className = 'nmcnative-theme-mini-cover';
+    cover.style.background = `rgba(${accRgb.r}, ${accRgb.g}, ${accRgb.b}, ${dark ? 0.24 : 0.16})`;
+    cover.style.color = accentColor;
+
+    const lines = document.createElement('span');
+    lines.className = 'nmcnative-theme-mini-lines';
+    const l1 = document.createElement('i');
+    l1.style.background = `rgba(${inkRgb.r}, ${inkRgb.g}, ${inkRgb.b}, 0.82)`;
+    const l2 = document.createElement('i');
+    l2.style.background = accentColor;
+    lines.append(l1, l2);
+
+    const playDot = document.createElement('span');
+    playDot.className = 'nmcnative-theme-mini-dot';
+    playDot.style.background = accentColor;
+
+    preview.append(cover, lines, playDot);
+
+    const caption = document.createElement('span');
+    caption.className = 'nmcnative-theme-card-name';
+    caption.textContent = label;
+
+    card.append(preview, caption);
+    card.addEventListener('click', onClick);
+    return card;
 }
 
-function renderUiUserPresets() {
-    const container = element('nmcnativeUiUserPresets');
-    const emptyHint = element('nmcnativeUiUserEmpty');
+function renderUiThemeGallery() {
+    const container = element('nmcnativeUiPresets');
     const exportBtn = element('nmcnativeUiExportPresets');
     if (!container) {
         return;
     }
+    const style = currentUiThemeStyle();
     const userPresets = currentUiUserPresets();
-    const activePresetId = currentUiThemeStyle().preset;
-    container.replaceChildren();
-    container.hidden = userPresets.length === 0;
-    if (emptyHint) {
-        emptyHint.hidden = userPresets.length > 0;
-    }
     if (exportBtn) {
         exportBtn.hidden = userPresets.length === 0;
     }
+    container.replaceChildren();
+
+    for (const preset of UI_THEME_STYLE_PRESETS) {
+        container.append(createUiThemePreviewCard({
+            id: preset.id,
+            label: preset.label,
+            accentColor: preset.patch.accentColor,
+            bgColor: preset.patch.bgColor,
+            inkColor: preset.patch.inkColor,
+            isUser: false,
+            active: style.preset === preset.id,
+            onClick: () => {
+                clearUiPresetDeleteConfirm();
+                closeUiPresetNameEditor();
+                const current = currentUiThemeStyle();
+                const nextPatch = {
+                    ...preset.patch,
+                    preset: preset.id,
+                };
+                if (preset.recommendedFont && current.fontPreset === 'system') {
+                    nextPatch.fontPreset = preset.recommendedFont;
+                }
+                updateUiThemeStyle(nextPatch);
+            },
+        }));
+    }
+
     for (const preset of userPresets) {
-        const active = preset.id === activePresetId;
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'nmcnative-fl-preset-chip';
-        btn.classList.toggle('active', active);
-        btn.dataset.uiUserPreset = preset.id;
-        btn.setAttribute('role', 'radio');
-        btn.setAttribute('aria-checked', String(active));
-        btn.title = `切换到我的界面方案：${preset.name}`;
-        const dot = document.createElement('span');
-        dot.className = 'nmcnative-fl-preset-dot';
-        dot.style.background = buildUiThemePresetSwatch(preset.style);
-        dot.setAttribute('aria-hidden', 'true');
-        const text = document.createElement('span');
-        text.className = 'nmcnative-fl-preset-chip-text';
-        text.textContent = preset.name;
-        btn.append(dot, text);
-        btn.addEventListener('click', () => {
-            clearUiPresetDeleteConfirm();
-            closeUiPresetNameEditor();
-            updateUiThemeStyle({
-                ...preset.style,
-                preset: preset.id,
-            });
-        });
-        container.append(btn);
+        container.append(createUiThemePreviewCard({
+            id: preset.id,
+            label: preset.name,
+            accentColor: preset.style.accentColor,
+            bgColor: preset.style.bgColor,
+            inkColor: preset.style.inkColor,
+            isUser: true,
+            active: style.preset === preset.id,
+            onClick: () => {
+                clearUiPresetDeleteConfirm();
+                closeUiPresetNameEditor();
+                updateUiThemeStyle({
+                    ...preset.style,
+                    preset: preset.id,
+                });
+            },
+        }));
     }
 }
 
 function renderUiThemeStyleControls() {
-    renderUiThemePresets();
-    renderUiUserPresets();
+    renderUiThemeGallery();
     const style = currentUiThemeStyle();
-
-    document.querySelectorAll('#nmcnativeUiPresets [data-ui-preset]').forEach(btn => {
-        const active = btn.dataset.uiPreset === style.preset;
-        btn.classList.toggle('active', active);
-        btn.setAttribute('aria-checked', String(active));
-    });
 
     const activeUserPreset = findUserUiPreset(style.preset);
     const userActions = element('nmcnativeUiUserActions');
@@ -4817,8 +4842,8 @@ function renderUiThemeStyleControls() {
             userActions.hidden = false;
             if (userState) {
                 userState.textContent = modified
-                    ? `「${activeUserPreset.name}」有未保存的改动`
-                    : `当前界面：${activeUserPreset.name}`;
+                    ? `${activeUserPreset.name} · 已改动`
+                    : `已选：${activeUserPreset.name}`;
                 userState.dataset.modified = String(modified);
             }
             if (updateBtn) {
@@ -4826,7 +4851,7 @@ function renderUiThemeStyleControls() {
             }
             if (deleteBtn) {
                 const confirming = state.uiPresetDeleteConfirmId === activeUserPreset.id;
-                deleteBtn.textContent = confirming ? '再点确认删除' : '删除';
+                deleteBtn.textContent = confirming ? '确认删除' : '删除';
                 deleteBtn.dataset.confirming = String(confirming);
             }
         } else {
@@ -4884,10 +4909,16 @@ function renderUiThemeStyleControls() {
         customFontInput.value = style.customFont;
     }
 
+    const wallpaperState = element('nmcnativeUiWallpaperState');
+    if (wallpaperState) {
+        wallpaperState.textContent = style.wallpaperUrl
+            ? (style.wallpaperUrl.startsWith('data:image/') ? '本地图片' : '网络图片')
+            : '无';
+    }
     const wallpaperInput = element('nmcnativeUiWallpaperUrl');
     if (wallpaperInput && document.activeElement !== wallpaperInput) {
         wallpaperInput.value = style.wallpaperUrl.startsWith('data:image/')
-            ? '（已加载本地背景图片）'
+            ? ''
             : style.wallpaperUrl;
     }
     const clearWallpaperBtn = element('nmcnativeUiWallpaperClear');
@@ -4927,17 +4958,8 @@ function openUiThemeStylePanel() {
     if (!panelVisible()) {
         setFloatingWindowOpen(true);
     }
-    activateTab('player');
-    const details = element('nmcnativeUiStyleDetails');
-    if (details) {
-        details.open = true;
-        const viewport = details.closest('.nmcnative-viewport');
-        if (viewport) {
-            const detailRect = details.getBoundingClientRect();
-            const viewportRect = viewport.getBoundingClientRect();
-            viewport.scrollTop = Math.max(0, viewport.scrollTop + detailRect.top - viewportRect.top - 10);
-        }
-    }
+    activateSettingsSubtab('ui');
+    activateTab('account', { userInitiated: true });
 }
 
 function suggestedNewUiPresetName() {
@@ -5153,6 +5175,11 @@ async function readLocalWallpaperAsDataUrl(file) {
 }
 
 function bindUiThemeStyleEvents() {
+    document.querySelectorAll('[data-nmcnative-settings-tab]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            activateSettingsSubtab(btn.dataset.nmcnativeSettingsTab);
+        });
+    });
     element('nmcnativeUiReset')?.addEventListener('click', () => {
         clearUiPresetDeleteConfirm();
         closeUiPresetNameEditor();
@@ -11840,6 +11867,236 @@ function injectStyles() {
             line-height: 1.48;
             resize: vertical;
         }
+
+        /* Segmented Settings Sub-tabs & iOS Grouped Appearance Studio */
+        .nmcnative-app-core .nmcnative-settings-seg {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 2px;
+            padding: 3px;
+            margin-bottom: 14px;
+            border-radius: 11px;
+            background: var(--nmc-fill);
+        }
+        .nmcnative-app-core .nmcnative-settings-seg button {
+            min-height: 29px;
+            padding: 0 8px;
+            border-radius: 8px;
+            background: transparent;
+            color: var(--nmc-sub);
+            font-size: .75rem;
+            font-weight: 500;
+            box-shadow: none;
+            transition: background .16s cubic-bezier(.23, 1, .32, 1), color .16s ease;
+        }
+        .nmcnative-app-core .nmcnative-settings-seg button.active {
+            background: var(--nmc-elevated);
+            color: var(--nmc-ink);
+            font-weight: 600;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, .09);
+        }
+        .nmcnative-app-core .nmcnative-settings-pane {
+            display: none;
+        }
+        .nmcnative-app-core .nmcnative-settings-pane[data-active="true"] {
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+            animation: nmcnative-fade .16s cubic-bezier(.23, 1, .32, 1);
+        }
+
+        /* Visual Mini-Window Theme Gallery */
+        .nmcnative-app-core .nmcnative-theme-gallery {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 8px;
+        }
+        .nmcnative-app-core .nmcnative-theme-card {
+            appearance: none;
+            padding: 6px;
+            min-height: 0;
+            border-radius: 13px;
+            border: 1.5px solid transparent;
+            background: var(--nmc-subtle);
+            display: flex;
+            flex-direction: column;
+            align-items: stretch;
+            gap: 6px;
+            cursor: pointer;
+            transition: border-color .16s ease, background .16s ease, transform .14s cubic-bezier(.23, 1, .32, 1);
+        }
+        .nmcnative-app-core .nmcnative-theme-card:hover {
+            background: var(--nmc-fill);
+        }
+        .nmcnative-app-core .nmcnative-theme-card.active {
+            border-color: var(--nmc-rose);
+            background: var(--nmc-rose-soft);
+        }
+        .nmcnative-app-core .nmcnative-theme-mini {
+            height: 40px;
+            padding: 7px 8px;
+            border-radius: 9px;
+            border: 1px solid rgba(15, 23, 42, .08);
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            width: 100%;
+        }
+        .nmcnative-app-core .nmcnative-theme-mini-cover {
+            width: 22px;
+            height: 22px;
+            border-radius: 6px;
+            flex-shrink: 0;
+        }
+        .nmcnative-app-core .nmcnative-theme-mini-lines {
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .nmcnative-app-core .nmcnative-theme-mini-lines i {
+            display: block;
+            height: 3.5px;
+            border-radius: 99px;
+            width: 82%;
+        }
+        .nmcnative-app-core .nmcnative-theme-mini-lines i:last-child {
+            width: 52%;
+            opacity: .75;
+        }
+        .nmcnative-app-core .nmcnative-theme-mini-dot {
+            width: 11px;
+            height: 11px;
+            border-radius: 50%;
+            flex-shrink: 0;
+        }
+        .nmcnative-app-core .nmcnative-theme-card-name {
+            font-size: .71rem;
+            font-weight: 500;
+            color: var(--nmc-ink);
+            text-align: center;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            width: 100%;
+        }
+        .nmcnative-app-core .nmcnative-theme-card.active .nmcnative-theme-card-name {
+            color: var(--nmc-rose);
+            font-weight: 600;
+        }
+
+        /* iOS Grouped List Rows */
+        .nmcnative-app-core .nmcnative-ios-group {
+            border-radius: 14px;
+            background: var(--nmc-subtle);
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+        }
+        .nmcnative-app-core .nmcnative-ios-row {
+            min-height: 41px;
+            padding: 6px 12px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            position: relative;
+        }
+        .nmcnative-app-core .nmcnative-ios-row[hidden] {
+            display: none !important;
+        }
+        .nmcnative-app-core .nmcnative-ios-row + .nmcnative-ios-row::before {
+            content: "";
+            position: absolute;
+            top: 0;
+            left: 12px;
+            right: 12px;
+            height: 0.5px;
+            background: var(--nmc-hairline);
+        }
+        .nmcnative-app-core .nmcnative-ios-label {
+            font-size: .79rem;
+            font-weight: 500;
+            color: var(--nmc-ink);
+            flex-shrink: 0;
+        }
+        .nmcnative-app-core .nmcnative-ios-tail {
+            display: inline-flex;
+            align-items: center;
+            justify-content: flex-end;
+            gap: 8px;
+            min-width: 0;
+            flex: 1;
+        }
+        .nmcnative-app-core .nmcnative-ios-tail .nmcnative-fl-hex {
+            width: 72px;
+            min-height: 24px;
+            height: 24px;
+            padding: 0 4px;
+            border: 0 !important;
+            border-radius: 6px;
+            background: transparent !important;
+            box-shadow: none !important;
+            color: var(--nmc-sub);
+            font-family: "SF Mono", Consolas, monospace;
+            font-size: .72rem;
+            text-transform: uppercase;
+            text-align: right;
+        }
+        .nmcnative-app-core .nmcnative-ios-tail .nmcnative-fl-hex:focus {
+            background: var(--nmc-fill) !important;
+            color: var(--nmc-ink);
+        }
+        .nmcnative-app-core .nmcnative-ios-dot-picker {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 22px;
+            height: 22px;
+            min-height: 22px;
+            padding: 0;
+            border: 1.5px solid var(--nmc-hairline-strong);
+            border-radius: 50%;
+            background: transparent;
+            cursor: pointer;
+            flex-shrink: 0;
+            overflow: hidden;
+        }
+        .nmcnative-app-core .nmcnative-ios-dot-picker::-webkit-color-swatch-wrapper {
+            padding: 0;
+        }
+        .nmcnative-app-core .nmcnative-ios-dot-picker::-webkit-color-swatch {
+            border: none;
+            border-radius: 50%;
+        }
+        .nmcnative-app-core .nmcnative-ios-dot-picker::-moz-color-swatch {
+            border: none;
+            border-radius: 50%;
+        }
+        .nmcnative-app-core .nmcnative-ios-tail .nmcnative-fl-range {
+            width: min(132px, 100%);
+            margin: 0;
+        }
+        .nmcnative-app-core .nmcnative-ios-tail .nmcnative-fl-val {
+            min-width: 36px;
+            text-align: right;
+        }
+        .nmcnative-app-core .nmcnative-ios-select {
+            width: auto !important;
+            max-width: 170px;
+            min-height: 28px !important;
+            padding: 3px 8px !important;
+            border-radius: 8px !important;
+            background: var(--nmc-fill) !important;
+            font-size: .76rem !important;
+        }
+        .nmcnative-app-core .nmcnative-ios-inline-input {
+            min-height: 28px !important;
+            height: 28px;
+            padding: 3px 9px !important;
+            border-radius: 8px !important;
+            font-size: .76rem !important;
+        }
         .nmcnative-app-core .nmcnative-fl-color-grid {
             display: grid;
             grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -12537,7 +12794,8 @@ function injectStyles() {
             .nmcnative-app-core .nmcnative-fl-sliders {
                 grid-template-columns: 1fr;
             }
-            .nmcnative-app-core .nmcnative-fl-presets {
+            .nmcnative-app-core .nmcnative-fl-presets,
+            .nmcnative-app-core .nmcnative-theme-gallery {
                 grid-template-columns: repeat(2, minmax(0, 1fr));
             }
         }
@@ -12724,322 +12982,6 @@ function panelHtml() {
                             </div>
 
                             <div class="nmcnative-sheet-group">
-                                <details id="nmcnativeFloatingLyricsStyleDetails" class="nmcnative-sheet">
-                                    <summary>悬浮歌词美化</summary>
-                                    <div class="nmcnative-sheet-body nmcnative-fl-customizer">
-                                        <div class="nmcnative-fl-head-bar">
-                                            <label class="nmcnative-toggle">
-                                                <input id="nmcnativeFloatingLyricsQuick" type="checkbox">
-                                                <span>显示聊天页悬浮歌词</span>
-                                            </label>
-                                            <div class="nmcnative-fl-head-actions">
-                                                <button id="nmcnativeFlResetPos" class="nmcnative-btn-mini" type="button" title="将悬浮歌词恢复到底部居中位置">归位居中</button>
-                                                <button id="nmcnativeFlReset" class="nmcnative-btn-mini" type="button">恢复默认</button>
-                                            </div>
-                                        </div>
-                                        <label class="nmcnative-toggle">
-                                            <input id="nmcnativeFloatingLyricsLock" type="checkbox">
-                                            <span>锁定歌词位置（锁定后不可挪动，鼠标点击穿透底板）</span>
-                                        </label>
-
-                                        <div class="nmcnative-fl-preview-stage" aria-label="悬浮歌词实时预览">
-                                            <div id="nmcnativeLyricsStylePreview" class="nmcnative-fl-preview-card">
-                                                <p id="nmcnativeFlPreviewLine" class="nmcnative-float-line">夏夜里的晚风 吹拂着你在我怀中</p>
-                                                <p id="nmcnativeFlPreviewSub" class="nmcnative-float-translation">I still remember the neon evening breeze</p>
-                                            </div>
-                                        </div>
-
-                                        <div class="nmcnative-fl-block">
-                                            <span class="nmcnative-fl-label">一键风格</span>
-                                            <div id="nmcnativeFlPresets" class="nmcnative-fl-presets" role="radiogroup" aria-label="悬浮歌词风格预设"></div>
-                                        </div>
-
-                                        <div class="nmcnative-fl-block nmcnative-fl-user-block">
-                                            <div class="nmcnative-fl-row-head">
-                                                <span class="nmcnative-fl-label">我的方案</span>
-                                                <div class="nmcnative-fl-head-links">
-                                                    <button id="nmcnativeFlImportPresets" class="nmcnative-link-btn nmcnative-fl-mini-link" type="button" title="从 JSON 文件导入歌词美化方案">导入</button>
-                                                    <button id="nmcnativeFlExportPresets" class="nmcnative-link-btn nmcnative-fl-mini-link" type="button" title="导出已保存的歌词美化方案" hidden>导出</button>
-                                                    <button id="nmcnativeFlSaveNewBtn" class="nmcnative-btn-mini nmcnative-fl-save-pill" type="button"><i class="fa-solid fa-plus" aria-hidden="true"></i><span>保存当前</span></button>
-                                                </div>
-                                            </div>
-                                            <div id="nmcnativeFlNameEditor" class="nmcnative-fl-name-editor" hidden>
-                                                <input id="nmcnativeFlNameInput" type="text" maxlength="24" spellcheck="false" placeholder="输入方案名称..." aria-label="歌词美化方案名称">
-                                                <button id="nmcnativeFlNameConfirm" class="nmcnative-btn-mini nmcnative-btn-ink" type="button">保存</button>
-                                                <button id="nmcnativeFlNameCancel" class="nmcnative-btn-mini" type="button">取消</button>
-                                            </div>
-                                            <div id="nmcnativeFlUserPresets" class="nmcnative-fl-presets" role="radiogroup" aria-label="用户保存的歌词美化方案" hidden></div>
-                                            <p id="nmcnativeFlUserEmpty" class="nmcnative-fl-user-empty">调好颜色、透明度或字体后，点右上角「+ 保存当前」即可存为自己的方案</p>
-                                            <div id="nmcnativeFlUserActions" class="nmcnative-fl-user-actions" hidden>
-                                                <span id="nmcnativeFlUserState" class="nmcnative-fl-user-state"></span>
-                                                <div class="nmcnative-fl-user-btns">
-                                                    <button id="nmcnativeFlUserUpdate" class="nmcnative-btn-mini nmcnative-btn-ink" type="button" hidden>覆盖保存</button>
-                                                    <button id="nmcnativeFlUserRename" class="nmcnative-btn-mini" type="button">重命名</button>
-                                                    <button id="nmcnativeFlUserDelete" class="nmcnative-btn-mini nmcnative-text-danger" type="button">删除</button>
-                                                </div>
-                                            </div>
-                                            <input id="nmcnativeFlImportFile" type="file" accept=".json,application/json" hidden>
-                                        </div>
-
-                                        <div class="nmcnative-fl-block">
-                                            <span class="nmcnative-fl-label">颜色与底板</span>
-                                            <div class="nmcnative-fl-color-grid">
-                                                <div class="nmcnative-fl-color-cell">
-                                                    <span class="nmcnative-fl-color-name">主歌词</span>
-                                                    <div class="nmcnative-fl-swatch-row">
-                                                        <input id="nmcnativeFlPrimaryColor" type="color" value="#1d1d1f" aria-label="主歌词颜色">
-                                                        <input id="nmcnativeFlPrimaryHex" class="nmcnative-fl-hex" type="text" maxlength="7" spellcheck="false" value="#1D1D1F" aria-label="主歌词色值">
-                                                    </div>
-                                                </div>
-                                                <div class="nmcnative-fl-color-cell">
-                                                    <span class="nmcnative-fl-color-name">译文 / 副词</span>
-                                                    <div class="nmcnative-fl-swatch-row">
-                                                        <input id="nmcnativeFlSubColor" type="color" value="#86868b" aria-label="译文与副词颜色">
-                                                        <input id="nmcnativeFlSubHex" class="nmcnative-fl-hex" type="text" maxlength="7" spellcheck="false" value="#86868B" aria-label="译文色值">
-                                                    </div>
-                                                </div>
-                                                <div class="nmcnative-fl-color-cell">
-                                                    <span class="nmcnative-fl-color-name">底板背景</span>
-                                                    <div class="nmcnative-fl-swatch-row">
-                                                        <input id="nmcnativeFlBgColor" type="color" value="#ffffff" aria-label="底板背景颜色">
-                                                        <input id="nmcnativeFlBgHex" class="nmcnative-fl-hex" type="text" maxlength="7" spellcheck="false" value="#FFFFFF" aria-label="底板色值">
-                                                    </div>
-                                                </div>
-                                            </div>
-                                            <div class="nmcnative-fl-sliders">
-                                                <div class="nmcnative-fl-slider-row">
-                                                    <div class="nmcnative-fl-slider-meta">
-                                                        <label for="nmcnativeFlBgOpacity">底板不透明度</label>
-                                                        <span id="nmcnativeFlBgOpacityVal" class="nmcnative-fl-val">88%</span>
-                                                    </div>
-                                                    <input id="nmcnativeFlBgOpacity" class="nmcnative-fl-range" type="range" min="0" max="100" step="1" value="88">
-                                                </div>
-                                                <div class="nmcnative-fl-slider-row">
-                                                    <div class="nmcnative-fl-slider-meta">
-                                                        <label for="nmcnativeFlBlur">毛玻璃模糊度</label>
-                                                        <span id="nmcnativeFlBlurVal" class="nmcnative-fl-val">26px</span>
-                                                    </div>
-                                                    <input id="nmcnativeFlBlur" class="nmcnative-fl-range" type="range" min="0" max="32" step="1" value="26">
-                                                </div>
-                                            </div>
-                                            <label class="nmcnative-toggle">
-                                                <input id="nmcnativeFlShowBorder" type="checkbox" checked>
-                                                <span>显示底板细描边与阴影（不透明度 0% 时自动无框）</span>
-                                            </label>
-                                        </div>
-
-                                        <div class="nmcnative-sub-divider"></div>
-
-                                        <div class="nmcnative-fl-block">
-                                            <span class="nmcnative-fl-label">字体与排版</span>
-                                            <div class="nmcnative-grid">
-                                                <div class="nmcnative-field">
-                                                    <label for="nmcnativeFlFontPreset">歌词字体</label>
-                                                    <select id="nmcnativeFlFontPreset">
-                                                        <option value="system">系统默认无衬线</option>
-                                                        <option value="rounded">圆润幼圆 / 等线</option>
-                                                        <option value="song">典雅宋体 / 明朝</option>
-                                                        <option value="kai">温润楷体 / 手写</option>
-                                                        <option value="fangsong">清秀仿宋 / 古风</option>
-                                                        <option value="serif">映画西文衬线</option>
-                                                        <option value="mono">等宽极客代码体</option>
-                                                        <option value="custom">自定义字体...</option>
-                                                    </select>
-                                                </div>
-                                                <div class="nmcnative-field">
-                                                    <label for="nmcnativeFlTextEffect">文字特效</label>
-                                                    <select id="nmcnativeFlTextEffect">
-                                                        <option value="none">无特效（毛玻璃推荐）</option>
-                                                        <option value="shadow">柔和立体阴影</option>
-                                                        <option value="stroke">清晰外描边（透明底推荐）</option>
-                                                        <option value="glow">氛围霓虹发光</option>
-                                                    </select>
-                                                </div>
-                                                <div id="nmcnativeFlCustomFontField" class="nmcnative-field nmcnative-field-wide" hidden>
-                                                    <label for="nmcnativeFlCustomFont">自定义字体名称（设备已安装或酒馆已加载字体，多个用逗号分隔）</label>
-                                                    <input id="nmcnativeFlCustomFont" type="text" maxlength="120" spellcheck="false" placeholder="如：霞鹜文楷, LXGW WenKai, HarmonyOS Sans SC">
-                                                </div>
-                                                <div class="nmcnative-field">
-                                                    <label for="nmcnativeFlFontWeight">字体粗细</label>
-                                                    <select id="nmcnativeFlFontWeight">
-                                                        <option value="400">纤细常规 (400)</option>
-                                                        <option value="500">自然适中 (500)</option>
-                                                        <option value="600">清晰半粗 (600)</option>
-                                                        <option value="700">醒目加粗 (700)</option>
-                                                    </select>
-                                                </div>
-                                                <div class="nmcnative-field">
-                                                    <label for="nmcnativeFlTextAlign">对齐方式</label>
-                                                    <select id="nmcnativeFlTextAlign">
-                                                        <option value="center">居中对齐</option>
-                                                        <option value="left">靠左对齐</option>
-                                                        <option value="right">靠右对齐</option>
-                                                    </select>
-                                                </div>
-                                            </div>
-                                            <div class="nmcnative-fl-sliders">
-                                                <div class="nmcnative-fl-slider-row">
-                                                    <div class="nmcnative-fl-slider-meta">
-                                                        <label for="nmcnativeFlFontSize">主歌词字号</label>
-                                                        <span id="nmcnativeFlFontSizeVal" class="nmcnative-fl-val">16px</span>
-                                                    </div>
-                                                    <input id="nmcnativeFlFontSize" class="nmcnative-fl-range" type="range" min="13" max="32" step="1" value="16">
-                                                </div>
-                                                <div class="nmcnative-fl-slider-row">
-                                                    <div class="nmcnative-fl-slider-meta">
-                                                        <label for="nmcnativeFlMaxWidth">悬浮区域宽度</label>
-                                                        <span id="nmcnativeFlMaxWidthVal" class="nmcnative-fl-val">420px</span>
-                                                    </div>
-                                                    <input id="nmcnativeFlMaxWidth" class="nmcnative-fl-range" type="range" min="280" max="760" step="10" value="420">
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </details>
-
-                                <details id="nmcnativeUiStyleDetails" class="nmcnative-sheet">
-                                    <summary>界面主题美化</summary>
-                                    <div class="nmcnative-sheet-body nmcnative-fl-customizer">
-                                        <div class="nmcnative-fl-head-bar">
-                                            <span class="nmcnative-note">自由定制音乐面板配色、毛玻璃、字体、背景图与 CSS</span>
-                                            <div class="nmcnative-fl-head-actions">
-                                                <button id="nmcnativeUiReset" class="nmcnative-btn-mini" type="button">恢复默认</button>
-                                            </div>
-                                        </div>
-
-                                        <div class="nmcnative-fl-block">
-                                            <span class="nmcnative-fl-label">一键主题</span>
-                                            <div id="nmcnativeUiPresets" class="nmcnative-fl-presets" role="radiogroup" aria-label="界面内置主题"></div>
-                                        </div>
-
-                                        <div class="nmcnative-fl-block nmcnative-fl-user-block">
-                                            <div class="nmcnative-fl-row-head">
-                                                <span class="nmcnative-fl-label">我的界面方案</span>
-                                                <div class="nmcnative-fl-head-links">
-                                                    <button id="nmcnativeUiImportPresets" class="nmcnative-link-btn nmcnative-fl-mini-link" type="button" title="从 JSON 文件导入界面美化方案">导入</button>
-                                                    <button id="nmcnativeUiExportPresets" class="nmcnative-link-btn nmcnative-fl-mini-link" type="button" title="导出已保存的界面美化方案" hidden>导出</button>
-                                                    <button id="nmcnativeUiSaveNewBtn" class="nmcnative-btn-mini nmcnative-fl-save-pill" type="button"><i class="fa-solid fa-plus" aria-hidden="true"></i><span>保存当前</span></button>
-                                                </div>
-                                            </div>
-                                            <div id="nmcnativeUiNameEditor" class="nmcnative-fl-name-editor" hidden>
-                                                <input id="nmcnativeUiNameInput" type="text" maxlength="24" spellcheck="false" placeholder="输入界面方案名称..." aria-label="界面美化方案名称">
-                                                <button id="nmcnativeUiNameConfirm" class="nmcnative-btn-mini nmcnative-btn-ink" type="button">保存</button>
-                                                <button id="nmcnativeUiNameCancel" class="nmcnative-btn-mini" type="button">取消</button>
-                                            </div>
-                                            <div id="nmcnativeUiUserPresets" class="nmcnative-fl-presets" role="radiogroup" aria-label="用户保存的界面美化方案" hidden></div>
-                                            <p id="nmcnativeUiUserEmpty" class="nmcnative-fl-user-empty">调好下方界面配色、背景图或圆角后，点右上角「+ 保存当前」即可存为自己的专属皮肤</p>
-                                            <div id="nmcnativeUiUserActions" class="nmcnative-fl-user-actions" hidden>
-                                                <span id="nmcnativeUiUserState" class="nmcnative-fl-user-state"></span>
-                                                <div class="nmcnative-fl-user-btns">
-                                                    <button id="nmcnativeUiUserUpdate" class="nmcnative-btn-mini nmcnative-btn-ink" type="button" hidden>覆盖保存</button>
-                                                    <button id="nmcnativeUiUserRename" class="nmcnative-btn-mini" type="button">重命名</button>
-                                                    <button id="nmcnativeUiUserDelete" class="nmcnative-btn-mini nmcnative-text-danger" type="button">删除</button>
-                                                </div>
-                                            </div>
-                                            <input id="nmcnativeUiImportFile" type="file" accept=".json,application/json" hidden>
-                                        </div>
-
-                                        <div class="nmcnative-fl-block">
-                                            <span class="nmcnative-fl-label">配色与毛玻璃</span>
-                                            <div class="nmcnative-fl-color-grid">
-                                                <div class="nmcnative-fl-color-cell">
-                                                    <span class="nmcnative-fl-color-name">主题强调色</span>
-                                                    <div class="nmcnative-fl-swatch-row">
-                                                        <input id="nmcnativeUiAccentColor" type="color" value="#fa233b" aria-label="主题强调色">
-                                                        <input id="nmcnativeUiAccentHex" class="nmcnative-fl-hex" type="text" maxlength="7" spellcheck="false" value="#FA233B" aria-label="主题强调色值">
-                                                    </div>
-                                                </div>
-                                                <div class="nmcnative-fl-color-cell">
-                                                    <span class="nmcnative-fl-color-name">面板底色</span>
-                                                    <div class="nmcnative-fl-swatch-row">
-                                                        <input id="nmcnativeUiBgColor" type="color" value="#ffffff" aria-label="面板底色">
-                                                        <input id="nmcnativeUiBgHex" class="nmcnative-fl-hex" type="text" maxlength="7" spellcheck="false" value="#FFFFFF" aria-label="面板底色值">
-                                                    </div>
-                                                </div>
-                                                <div class="nmcnative-fl-color-cell">
-                                                    <span class="nmcnative-fl-color-name">主文字色</span>
-                                                    <div class="nmcnative-fl-swatch-row">
-                                                        <input id="nmcnativeUiInkColor" type="color" value="#1d1d1f" aria-label="主文字颜色">
-                                                        <input id="nmcnativeUiInkHex" class="nmcnative-fl-hex" type="text" maxlength="7" spellcheck="false" value="#1D1D1F" aria-label="主文字色值">
-                                                    </div>
-                                                </div>
-                                            </div>
-                                            <div class="nmcnative-fl-sliders">
-                                                <div class="nmcnative-fl-slider-row">
-                                                    <div class="nmcnative-fl-slider-meta">
-                                                        <label for="nmcnativeUiBgOpacity">面板不透明度</label>
-                                                        <span id="nmcnativeUiBgOpacityVal" class="nmcnative-fl-val">94%</span>
-                                                    </div>
-                                                    <input id="nmcnativeUiBgOpacity" class="nmcnative-fl-range" type="range" min="35" max="100" step="1" value="94">
-                                                </div>
-                                                <div class="nmcnative-fl-slider-row">
-                                                    <div class="nmcnative-fl-slider-meta">
-                                                        <label for="nmcnativeUiBlur">毛玻璃模糊度</label>
-                                                        <span id="nmcnativeUiBlurVal" class="nmcnative-fl-val">30px</span>
-                                                    </div>
-                                                    <input id="nmcnativeUiBlur" class="nmcnative-fl-range" type="range" min="0" max="40" step="1" value="30">
-                                                </div>
-                                            </div>
-                                        </div>
-
-                                        <div class="nmcnative-sub-divider"></div>
-
-                                        <div class="nmcnative-fl-block">
-                                            <span class="nmcnative-fl-label">字体、圆角与背景壁纸</span>
-                                            <div class="nmcnative-grid">
-                                                <div class="nmcnative-field">
-                                                    <label for="nmcnativeUiFontPreset">界面字体</label>
-                                                    <select id="nmcnativeUiFontPreset">
-                                                        <option value="system">系统默认无衬线</option>
-                                                        <option value="rounded">圆润幼圆 / 等线</option>
-                                                        <option value="song">典雅宋体 / 明朝</option>
-                                                        <option value="kai">温润楷体 / 手写</option>
-                                                        <option value="fangsong">清秀仿宋 / 古风</option>
-                                                        <option value="serif">映画西文衬线</option>
-                                                        <option value="mono">等宽极客代码体</option>
-                                                        <option value="custom">自定义字体...</option>
-                                                    </select>
-                                                </div>
-                                                <div class="nmcnative-fl-slider-row">
-                                                    <div class="nmcnative-fl-slider-meta">
-                                                        <label for="nmcnativeUiRadius">窗口与封面圆角</label>
-                                                        <span id="nmcnativeUiRadiusVal" class="nmcnative-fl-val">24px</span>
-                                                    </div>
-                                                    <input id="nmcnativeUiRadius" class="nmcnative-fl-range" type="range" min="0" max="32" step="1" value="24">
-                                                </div>
-                                                <div id="nmcnativeUiCustomFontField" class="nmcnative-field nmcnative-field-wide" hidden>
-                                                    <label for="nmcnativeUiCustomFont">自定义界面字体（多个用逗号分隔）</label>
-                                                    <input id="nmcnativeUiCustomFont" type="text" maxlength="120" spellcheck="false" placeholder="如：霞鹜文楷, LXGW WenKai, HarmonyOS Sans SC">
-                                                </div>
-                                                <div class="nmcnative-field nmcnative-field-wide">
-                                                    <label for="nmcnativeUiWallpaperUrl">背景壁纸（可填 https 图片链接，或点「选图」上传本地图，调低不透明度更透亮）</label>
-                                                    <div class="nmcnative-ui-wallpaper-row">
-                                                        <input id="nmcnativeUiWallpaperUrl" type="text" spellcheck="false" placeholder="https://... 或点右侧选本地图片">
-                                                        <button id="nmcnativeUiWallpaperPick" class="nmcnative-btn-mini" type="button">选图</button>
-                                                        <button id="nmcnativeUiWallpaperClear" class="nmcnative-btn-mini nmcnative-text-danger" type="button" hidden>清除</button>
-                                                    </div>
-                                                    <input id="nmcnativeUiWallpaperFile" type="file" accept="image/*" hidden>
-                                                </div>
-                                            </div>
-                                            <label class="nmcnative-toggle">
-                                                <input id="nmcnativeUiSyncBall" type="checkbox" checked>
-                                                <span>同步美化桌面迷你悬浮球（胶囊配色与强调色跟随当前主题）</span>
-                                            </label>
-                                            <label class="nmcnative-toggle">
-                                                <input id="nmcnativeUiApplyDocked" type="checkbox">
-                                                <span>同时应用到酒馆侧边栏内嵌面板（关闭时保持酒馆原生外观）</span>
-                                            </label>
-                                        </div>
-
-                                        <div class="nmcnative-sub-divider"></div>
-
-                                        <div class="nmcnative-fl-block">
-                                            <span class="nmcnative-fl-label">进阶自定义 CSS（可选，随方案一起保存）</span>
-                                            <textarea id="nmcnativeUiCustomCss" class="nmcnative-ui-css-area" rows="3" spellcheck="false" placeholder="例如：.nmcnative-floating-window .nmcnative-disc { border-radius: 50%; }"></textarea>
-                                        </div>
-                                    </div>
-                                </details>
-
                                 <details class="nmcnative-sheet">
                                     <summary>歌曲评论</summary>
                                     <div class="nmcnative-sheet-body">
@@ -13232,46 +13174,347 @@ function panelHtml() {
                         </section>
 
                         <section class="nmcnative-section" data-nmcnative-panel="account" data-active="false">
-                            <div class="nmcnative-plain-block">
-                                <h4 class="nmcnative-shelf-title">账号</h4>
-                                <div class="nmcnative-field">
-                                    <label for="nmcnativeAccountSelect">当前账号</label>
-                                    <select id="nmcnativeAccountSelect"></select>
+                            <div class="nmcnative-settings-seg" role="tablist" aria-label="设置与外观">
+                                <button type="button" class="active" data-nmcnative-settings-tab="account" aria-selected="true">账号</button>
+                                <button type="button" data-nmcnative-settings-tab="ui" aria-selected="false">界面皮肤</button>
+                                <button type="button" data-nmcnative-settings-tab="lyrics" aria-selected="false">桌面歌词</button>
+                            </div>
+
+                            <div class="nmcnative-settings-pane" data-nmcnative-settings-panel="account" data-active="true">
+                                <div class="nmcnative-plain-block">
+                                    <div class="nmcnative-field">
+                                        <label for="nmcnativeAccountSelect">当前账号</label>
+                                        <select id="nmcnativeAccountSelect"></select>
+                                    </div>
+                                    <p id="nmcnativeLoginState" class="nmcnative-status-line">正在读取账号状态...</p>
+                                    <div class="nmcnative-actions">
+                                        <button id="nmcnativeQrLogin" class="nmcnative-btn-ink" type="button">扫码登录</button>
+                                        <button id="nmcnativeCheckStatus" type="button">刷新状态</button>
+                                    </div>
                                 </div>
-                                <p id="nmcnativeLoginState" class="nmcnative-status-line">正在读取账号状态...</p>
-                                <div class="nmcnative-actions">
-                                    <button id="nmcnativeQrLogin" class="nmcnative-btn-ink" type="button">扫码登录</button>
-                                    <button id="nmcnativeCheckStatus" type="button">刷新状态</button>
+
+                                <div class="nmcnative-sheet-group">
+                                    <details class="nmcnative-sheet">
+                                        <summary>多账号管理</summary>
+                                        <div class="nmcnative-sheet-body">
+                                            <div class="nmcnative-actions nmcnative-actions-3">
+                                                <button id="nmcnativeAddAccount" type="button">新增账号</button>
+                                                <button id="nmcnativeRenameAccount" type="button">修改备注</button>
+                                                <button id="nmcnativeDeleteAccount" class="nmcnative-text-danger" type="button">删除</button>
+                                            </div>
+                                            <button id="nmcnativeLogout" class="nmcnative-wide-button" type="button">退出当前账号</button>
+                                        </div>
+                                    </details>
+
+                                    <details class="nmcnative-sheet">
+                                        <summary>连接信息与后端地址</summary>
+                                        <div class="nmcnative-sheet-body">
+                                            <div class="nmcnative-meta-kv">
+                                                <span>活动槽位：<strong id="nmcnativeActiveLabel">—</strong></span>
+                                                <span>目标歌单：<strong id="nmcnativeCurrentPlaylist">未选歌单</strong></span>
+                                                <span id="nmcnativeConnectionState" class="nmcnative-connection">正在连接...</span>
+                                            </div>
+                                            <div class="nmcnative-field">
+                                                <label for="nmcnativeBackendUrl">后端地址</label>
+                                                <input id="nmcnativeBackendUrl" type="text" spellcheck="false">
+                                            </div>
+                                        </div>
+                                    </details>
                                 </div>
                             </div>
 
-                            <div class="nmcnative-sheet-group">
-                                <details class="nmcnative-sheet">
-                                    <summary>多账号管理</summary>
-                                    <div class="nmcnative-sheet-body">
-                                        <div class="nmcnative-actions nmcnative-actions-3">
-                                            <button id="nmcnativeAddAccount" type="button">新增账号</button>
-                                            <button id="nmcnativeRenameAccount" type="button">修改备注</button>
-                                            <button id="nmcnativeDeleteAccount" class="nmcnative-text-danger" type="button">删除</button>
+                            <div class="nmcnative-settings-pane" data-nmcnative-settings-panel="ui" data-active="false">
+                                <div class="nmcnative-fl-block">
+                                    <div class="nmcnative-fl-row-head">
+                                        <span class="nmcnative-fl-label">主题库</span>
+                                        <div class="nmcnative-fl-head-links">
+                                            <button id="nmcnativeUiImportPresets" class="nmcnative-link-btn nmcnative-fl-mini-link" type="button" title="导入 JSON 界面方案">导入</button>
+                                            <button id="nmcnativeUiExportPresets" class="nmcnative-link-btn nmcnative-fl-mini-link" type="button" title="导出已保存的界面方案" hidden>导出</button>
+                                            <button id="nmcnativeUiReset" class="nmcnative-link-btn nmcnative-fl-mini-link" type="button">默认</button>
+                                            <button id="nmcnativeUiSaveNewBtn" class="nmcnative-btn-mini nmcnative-fl-save-pill" type="button"><i class="fa-solid fa-plus" aria-hidden="true"></i><span>保存当前</span></button>
                                         </div>
-                                        <button id="nmcnativeLogout" class="nmcnative-wide-button" type="button">退出当前账号</button>
                                     </div>
-                                </details>
+                                    <div id="nmcnativeUiNameEditor" class="nmcnative-fl-name-editor" hidden>
+                                        <input id="nmcnativeUiNameInput" type="text" maxlength="24" spellcheck="false" placeholder="给这套皮肤起个名字..." aria-label="界面美化方案名称">
+                                        <button id="nmcnativeUiNameConfirm" class="nmcnative-btn-mini nmcnative-btn-ink" type="button">保存</button>
+                                        <button id="nmcnativeUiNameCancel" class="nmcnative-btn-mini" type="button">取消</button>
+                                    </div>
+                                    <div id="nmcnativeUiPresets" class="nmcnative-theme-gallery" role="radiogroup" aria-label="界面主题列表"></div>
+                                    <div id="nmcnativeUiUserActions" class="nmcnative-fl-user-actions" hidden>
+                                        <span id="nmcnativeUiUserState" class="nmcnative-fl-user-state"></span>
+                                        <div class="nmcnative-fl-user-btns">
+                                            <button id="nmcnativeUiUserUpdate" class="nmcnative-btn-mini nmcnative-btn-ink" type="button" hidden>覆盖保存</button>
+                                            <button id="nmcnativeUiUserRename" class="nmcnative-btn-mini" type="button">改名</button>
+                                            <button id="nmcnativeUiUserDelete" class="nmcnative-btn-mini nmcnative-text-danger" type="button">删除</button>
+                                        </div>
+                                    </div>
+                                    <input id="nmcnativeUiImportFile" type="file" accept=".json,application/json" hidden>
+                                </div>
 
-                                <details class="nmcnative-sheet">
-                                    <summary>连接信息与后端地址</summary>
-                                    <div class="nmcnative-sheet-body">
-                                        <div class="nmcnative-meta-kv">
-                                            <span>活动槽位：<strong id="nmcnativeActiveLabel">—</strong></span>
-                                            <span>目标歌单：<strong id="nmcnativeCurrentPlaylist">未选歌单</strong></span>
-                                            <span id="nmcnativeConnectionState" class="nmcnative-connection">正在连接...</span>
-                                        </div>
-                                        <div class="nmcnative-field">
-                                            <label for="nmcnativeBackendUrl">后端地址</label>
-                                            <input id="nmcnativeBackendUrl" type="text" spellcheck="false">
+                                <div class="nmcnative-ios-group">
+                                    <div class="nmcnative-ios-row">
+                                        <span class="nmcnative-ios-label">强调色</span>
+                                        <div class="nmcnative-ios-tail">
+                                            <input id="nmcnativeUiAccentHex" class="nmcnative-fl-hex" type="text" maxlength="7" spellcheck="false" value="#FA233B" aria-label="主题强调色值">
+                                            <input id="nmcnativeUiAccentColor" class="nmcnative-ios-dot-picker" type="color" value="#fa233b" aria-label="主题强调色">
                                         </div>
                                     </div>
-                                </details>
+                                    <div class="nmcnative-ios-row">
+                                        <span class="nmcnative-ios-label">面板底色</span>
+                                        <div class="nmcnative-ios-tail">
+                                            <input id="nmcnativeUiBgHex" class="nmcnative-fl-hex" type="text" maxlength="7" spellcheck="false" value="#FFFFFF" aria-label="面板底色值">
+                                            <input id="nmcnativeUiBgColor" class="nmcnative-ios-dot-picker" type="color" value="#ffffff" aria-label="面板底色">
+                                        </div>
+                                    </div>
+                                    <div class="nmcnative-ios-row">
+                                        <span class="nmcnative-ios-label">文字颜色</span>
+                                        <div class="nmcnative-ios-tail">
+                                            <input id="nmcnativeUiInkHex" class="nmcnative-fl-hex" type="text" maxlength="7" spellcheck="false" value="#1D1D1F" aria-label="主文字色值">
+                                            <input id="nmcnativeUiInkColor" class="nmcnative-ios-dot-picker" type="color" value="#1d1d1f" aria-label="主文字颜色">
+                                        </div>
+                                    </div>
+                                    <div class="nmcnative-ios-row">
+                                        <label class="nmcnative-ios-label" for="nmcnativeUiBgOpacity">不透明度</label>
+                                        <div class="nmcnative-ios-tail">
+                                            <input id="nmcnativeUiBgOpacity" class="nmcnative-fl-range" type="range" min="35" max="100" step="1" value="94">
+                                            <span id="nmcnativeUiBgOpacityVal" class="nmcnative-fl-val">94%</span>
+                                        </div>
+                                    </div>
+                                    <div class="nmcnative-ios-row">
+                                        <label class="nmcnative-ios-label" for="nmcnativeUiBlur">毛玻璃</label>
+                                        <div class="nmcnative-ios-tail">
+                                            <input id="nmcnativeUiBlur" class="nmcnative-fl-range" type="range" min="0" max="40" step="1" value="30">
+                                            <span id="nmcnativeUiBlurVal" class="nmcnative-fl-val">30px</span>
+                                        </div>
+                                    </div>
+                                    <div class="nmcnative-ios-row">
+                                        <label class="nmcnative-ios-label" for="nmcnativeUiRadius">圆角</label>
+                                        <div class="nmcnative-ios-tail">
+                                            <input id="nmcnativeUiRadius" class="nmcnative-fl-range" type="range" min="0" max="32" step="1" value="24">
+                                            <span id="nmcnativeUiRadiusVal" class="nmcnative-fl-val">24px</span>
+                                        </div>
+                                    </div>
+                                    <div class="nmcnative-ios-row">
+                                        <label class="nmcnative-ios-label" for="nmcnativeUiFontPreset">字体</label>
+                                        <div class="nmcnative-ios-tail">
+                                            <select id="nmcnativeUiFontPreset" class="nmcnative-ios-select">
+                                                <option value="system">系统默认</option>
+                                                <option value="rounded">圆润幼圆</option>
+                                                <option value="song">典雅宋体</option>
+                                                <option value="kai">温润楷体</option>
+                                                <option value="fangsong">清秀仿宋</option>
+                                                <option value="serif">西文衬线</option>
+                                                <option value="mono">等宽代码体</option>
+                                                <option value="custom">自定义...</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div id="nmcnativeUiCustomFontField" class="nmcnative-ios-row" hidden>
+                                        <label class="nmcnative-ios-label" for="nmcnativeUiCustomFont">字体名</label>
+                                        <div class="nmcnative-ios-tail">
+                                            <input id="nmcnativeUiCustomFont" class="nmcnative-ios-inline-input" type="text" maxlength="120" spellcheck="false" placeholder="如：霞鹜文楷, LXGW WenKai">
+                                        </div>
+                                    </div>
+                                    <div class="nmcnative-ios-row">
+                                        <span class="nmcnative-ios-label">背景图</span>
+                                        <div class="nmcnative-ios-tail">
+                                            <span id="nmcnativeUiWallpaperState" class="nmcnative-note" style="margin:0;">无</span>
+                                            <button id="nmcnativeUiWallpaperPick" class="nmcnative-btn-mini" type="button">选图</button>
+                                            <button id="nmcnativeUiWallpaperClear" class="nmcnative-btn-mini nmcnative-text-danger" type="button" hidden>清除</button>
+                                        </div>
+                                        <input id="nmcnativeUiWallpaperFile" type="file" accept="image/*" hidden>
+                                    </div>
+                                </div>
+
+                                <div class="nmcnative-sheet-group" style="margin-top:0;">
+                                    <details class="nmcnative-sheet">
+                                        <summary>高级选项与自定义 CSS</summary>
+                                        <div class="nmcnative-sheet-body">
+                                            <div class="nmcnative-field">
+                                                <label for="nmcnativeUiWallpaperUrl">网络背景图链接（https:// 或酒馆 / 路径）</label>
+                                                <input id="nmcnativeUiWallpaperUrl" type="text" spellcheck="false" placeholder="https://...">
+                                            </div>
+                                            <label class="nmcnative-toggle">
+                                                <input id="nmcnativeUiSyncBall" type="checkbox" checked>
+                                                <span>同步美化桌面迷你悬浮球</span>
+                                            </label>
+                                            <label class="nmcnative-toggle">
+                                                <input id="nmcnativeUiApplyDocked" type="checkbox">
+                                                <span>同时应用到酒馆侧栏内嵌面板</span>
+                                            </label>
+                                            <div class="nmcnative-field">
+                                                <label for="nmcnativeUiCustomCss">自定义 CSS（随方案一起保存）</label>
+                                                <textarea id="nmcnativeUiCustomCss" class="nmcnative-ui-css-area" rows="3" spellcheck="false" placeholder=".nmcnative-floating-window .nmcnative-disc { border-radius: 50%; }"></textarea>
+                                            </div>
+                                        </div>
+                                    </details>
+                                </div>
+                            </div>
+
+                            <div class="nmcnative-settings-pane" data-nmcnative-settings-panel="lyrics" data-active="false">
+                                <div class="nmcnative-fl-head-bar">
+                                    <label class="nmcnative-toggle">
+                                        <input id="nmcnativeFloatingLyricsQuick" type="checkbox">
+                                        <span>开启悬浮歌词</span>
+                                    </label>
+                                    <div class="nmcnative-fl-head-actions">
+                                        <button id="nmcnativeFlResetPos" class="nmcnative-btn-mini" type="button" title="恢复到底部居中">归位</button>
+                                        <button id="nmcnativeFlReset" class="nmcnative-btn-mini" type="button">默认</button>
+                                    </div>
+                                </div>
+                                <label class="nmcnative-toggle" style="margin-top:-6px;">
+                                    <input id="nmcnativeFloatingLyricsLock" type="checkbox">
+                                    <span>锁定歌词位置（点击穿透，悬停/轻点可解锁）</span>
+                                </label>
+
+                                <div class="nmcnative-fl-preview-stage" aria-label="悬浮歌词实时预览">
+                                    <div id="nmcnativeLyricsStylePreview" class="nmcnative-fl-preview-card">
+                                        <p id="nmcnativeFlPreviewLine" class="nmcnative-float-line">夏夜里的晚风 吹拂着你在我怀中</p>
+                                        <p id="nmcnativeFlPreviewSub" class="nmcnative-float-translation">I still remember the neon evening breeze</p>
+                                    </div>
+                                </div>
+
+                                <div class="nmcnative-fl-block">
+                                    <span class="nmcnative-fl-label">内置风格</span>
+                                    <div id="nmcnativeFlPresets" class="nmcnative-fl-presets" role="radiogroup" aria-label="悬浮歌词风格预设"></div>
+                                </div>
+
+                                <div class="nmcnative-fl-block nmcnative-fl-user-block">
+                                    <div class="nmcnative-fl-row-head">
+                                        <span class="nmcnative-fl-label">我的方案</span>
+                                        <div class="nmcnative-fl-head-links">
+                                            <button id="nmcnativeFlImportPresets" class="nmcnative-link-btn nmcnative-fl-mini-link" type="button">导入</button>
+                                            <button id="nmcnativeFlExportPresets" class="nmcnative-link-btn nmcnative-fl-mini-link" type="button" hidden>导出</button>
+                                            <button id="nmcnativeFlSaveNewBtn" class="nmcnative-btn-mini nmcnative-fl-save-pill" type="button"><i class="fa-solid fa-plus" aria-hidden="true"></i><span>保存当前</span></button>
+                                        </div>
+                                    </div>
+                                    <div id="nmcnativeFlNameEditor" class="nmcnative-fl-name-editor" hidden>
+                                        <input id="nmcnativeFlNameInput" type="text" maxlength="24" spellcheck="false" placeholder="输入方案名称..." aria-label="歌词美化方案名称">
+                                        <button id="nmcnativeFlNameConfirm" class="nmcnative-btn-mini nmcnative-btn-ink" type="button">保存</button>
+                                        <button id="nmcnativeFlNameCancel" class="nmcnative-btn-mini" type="button">取消</button>
+                                    </div>
+                                    <div id="nmcnativeFlUserPresets" class="nmcnative-fl-presets" role="radiogroup" aria-label="用户保存的歌词美化方案" hidden></div>
+                                    <p id="nmcnativeFlUserEmpty" class="nmcnative-fl-user-empty">调好下方颜色或字体后，点「+ 保存当前」存为自己的方案</p>
+                                    <div id="nmcnativeFlUserActions" class="nmcnative-fl-user-actions" hidden>
+                                        <span id="nmcnativeFlUserState" class="nmcnative-fl-user-state"></span>
+                                        <div class="nmcnative-fl-user-btns">
+                                            <button id="nmcnativeFlUserUpdate" class="nmcnative-btn-mini nmcnative-btn-ink" type="button" hidden>覆盖保存</button>
+                                            <button id="nmcnativeFlUserRename" class="nmcnative-btn-mini" type="button">改名</button>
+                                            <button id="nmcnativeFlUserDelete" class="nmcnative-btn-mini nmcnative-text-danger" type="button">删除</button>
+                                        </div>
+                                    </div>
+                                    <input id="nmcnativeFlImportFile" type="file" accept=".json,application/json" hidden>
+                                </div>
+
+                                <div class="nmcnative-ios-group">
+                                    <div class="nmcnative-ios-row">
+                                        <span class="nmcnative-ios-label">主歌词色</span>
+                                        <div class="nmcnative-ios-tail">
+                                            <input id="nmcnativeFlPrimaryHex" class="nmcnative-fl-hex" type="text" maxlength="7" spellcheck="false" value="#1D1D1F" aria-label="主歌词色值">
+                                            <input id="nmcnativeFlPrimaryColor" class="nmcnative-ios-dot-picker" type="color" value="#1d1d1f" aria-label="主歌词颜色">
+                                        </div>
+                                    </div>
+                                    <div class="nmcnative-ios-row">
+                                        <span class="nmcnative-ios-label">译文 / 副词</span>
+                                        <div class="nmcnative-ios-tail">
+                                            <input id="nmcnativeFlSubHex" class="nmcnative-fl-hex" type="text" maxlength="7" spellcheck="false" value="#86868B" aria-label="译文色值">
+                                            <input id="nmcnativeFlSubColor" class="nmcnative-ios-dot-picker" type="color" value="#86868b" aria-label="译文与副词颜色">
+                                        </div>
+                                    </div>
+                                    <div class="nmcnative-ios-row">
+                                        <span class="nmcnative-ios-label">底板颜色</span>
+                                        <div class="nmcnative-ios-tail">
+                                            <input id="nmcnativeFlBgHex" class="nmcnative-fl-hex" type="text" maxlength="7" spellcheck="false" value="#FFFFFF" aria-label="底板色值">
+                                            <input id="nmcnativeFlBgColor" class="nmcnative-ios-dot-picker" type="color" value="#ffffff" aria-label="底板背景颜色">
+                                        </div>
+                                    </div>
+                                    <div class="nmcnative-ios-row">
+                                        <label class="nmcnative-ios-label" for="nmcnativeFlBgOpacity">底板不透明度</label>
+                                        <div class="nmcnative-ios-tail">
+                                            <input id="nmcnativeFlBgOpacity" class="nmcnative-fl-range" type="range" min="0" max="100" step="1" value="88">
+                                            <span id="nmcnativeFlBgOpacityVal" class="nmcnative-fl-val">88%</span>
+                                        </div>
+                                    </div>
+                                    <div class="nmcnative-ios-row">
+                                        <label class="nmcnative-ios-label" for="nmcnativeFlBlur">毛玻璃</label>
+                                        <div class="nmcnative-ios-tail">
+                                            <input id="nmcnativeFlBlur" class="nmcnative-fl-range" type="range" min="0" max="32" step="1" value="26">
+                                            <span id="nmcnativeFlBlurVal" class="nmcnative-fl-val">26px</span>
+                                        </div>
+                                    </div>
+                                    <div class="nmcnative-ios-row">
+                                        <label class="nmcnative-ios-label" for="nmcnativeFlFontPreset">字体</label>
+                                        <div class="nmcnative-ios-tail">
+                                            <select id="nmcnativeFlFontPreset" class="nmcnative-ios-select">
+                                                <option value="system">系统默认</option>
+                                                <option value="rounded">圆润幼圆</option>
+                                                <option value="song">典雅宋体</option>
+                                                <option value="kai">温润楷体</option>
+                                                <option value="fangsong">清秀仿宋</option>
+                                                <option value="serif">西文衬线</option>
+                                                <option value="mono">等宽代码体</option>
+                                                <option value="custom">自定义...</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div id="nmcnativeFlCustomFontField" class="nmcnative-ios-row" hidden>
+                                        <label class="nmcnative-ios-label" for="nmcnativeFlCustomFont">字体名</label>
+                                        <div class="nmcnative-ios-tail">
+                                            <input id="nmcnativeFlCustomFont" class="nmcnative-ios-inline-input" type="text" maxlength="120" spellcheck="false" placeholder="如：霞鹜文楷, LXGW WenKai">
+                                        </div>
+                                    </div>
+                                    <div class="nmcnative-ios-row">
+                                        <label class="nmcnative-ios-label" for="nmcnativeFlTextEffect">文字特效</label>
+                                        <div class="nmcnative-ios-tail">
+                                            <select id="nmcnativeFlTextEffect" class="nmcnative-ios-select">
+                                                <option value="none">无特效</option>
+                                                <option value="shadow">立体阴影</option>
+                                                <option value="stroke">清晰描边</option>
+                                                <option value="glow">霓虹发光</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div class="nmcnative-ios-row">
+                                        <label class="nmcnative-ios-label" for="nmcnativeFlFontWeight">字重</label>
+                                        <div class="nmcnative-ios-tail">
+                                            <select id="nmcnativeFlFontWeight" class="nmcnative-ios-select">
+                                                <option value="400">常规 (400)</option>
+                                                <option value="500">适中 (500)</option>
+                                                <option value="600">半粗 (600)</option>
+                                                <option value="700">加粗 (700)</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div class="nmcnative-ios-row">
+                                        <label class="nmcnative-ios-label" for="nmcnativeFlTextAlign">对齐</label>
+                                        <div class="nmcnative-ios-tail">
+                                            <select id="nmcnativeFlTextAlign" class="nmcnative-ios-select">
+                                                <option value="center">居中</option>
+                                                <option value="left">靠左</option>
+                                                <option value="right">靠右</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div class="nmcnative-ios-row">
+                                        <label class="nmcnative-ios-label" for="nmcnativeFlFontSize">字号</label>
+                                        <div class="nmcnative-ios-tail">
+                                            <input id="nmcnativeFlFontSize" class="nmcnative-fl-range" type="range" min="13" max="32" step="1" value="16">
+                                            <span id="nmcnativeFlFontSizeVal" class="nmcnative-fl-val">16px</span>
+                                        </div>
+                                    </div>
+                                    <div class="nmcnative-ios-row">
+                                        <label class="nmcnative-ios-label" for="nmcnativeFlMaxWidth">最大宽度</label>
+                                        <div class="nmcnative-ios-tail">
+                                            <input id="nmcnativeFlMaxWidth" class="nmcnative-fl-range" type="range" min="280" max="760" step="10" value="420">
+                                            <span id="nmcnativeFlMaxWidthVal" class="nmcnative-fl-val">420px</span>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <label class="nmcnative-toggle">
+                                    <input id="nmcnativeFlShowBorder" type="checkbox" checked>
+                                    <span>显示底板描边与阴影（不透明度 0% 时自动无框）</span>
+                                </label>
                             </div>
                         </section>
 
@@ -13335,8 +13578,8 @@ function panelHtml() {
                             <span>一起听</span>
                         </button>
                         <button id="nmcnativeTabAccount" class="nmcnative-tab-button" type="button" data-nmcnative-tab="account">
-                            <i class="fa-regular fa-user" aria-hidden="true"></i>
-                            <span>账号</span>
+                            <i class="fa-solid fa-gear" aria-hidden="true"></i>
+                            <span>设置</span>
                         </button>
                         <button id="nmcnativeTabPrompts" class="nmcnative-tab-button" type="button" data-nmcnative-tab="prompts">
                             <i class="fa-solid fa-sliders" aria-hidden="true"></i>
@@ -13398,7 +13641,6 @@ function ensureFloatingWindow() {
                 <span id="nmcnativeStatusDot" class="nmcnative-status-dot" aria-label="登录状态"></span>
                 <span id="nmcnativeHeaderStatus" class="nmcnative-header-status" data-online="false">未登录</span>
                 <button id="nmcnativeFloatingLogsBtn" class="nmcnative-theme-toggle nmcnative-log-toggle" type="button" title="运行日志" aria-label="运行日志"><i class="fa-solid fa-clipboard-list" aria-hidden="true"></i><span class="nmcnative-log-badge" data-nmcnative-log-badge hidden>0</span></button>
-                <button id="nmcnativeUiStyleBtn" class="nmcnative-theme-toggle" type="button" title="定制界面美化" aria-label="定制界面美化"><i class="fa-solid fa-palette" aria-hidden="true"></i></button>
                 <button id="nmcnativeThemeToggle" class="nmcnative-theme-toggle" type="button" title="切换到黑夜模式" aria-label="切换到黑夜模式" aria-pressed="false"><i class="fa-solid fa-moon" aria-hidden="true"></i></button>
                 <button id="nmcnativeCloseFloatingBtn" class="nmcnative-win-close" type="button" title="收起悬浮窗" aria-label="收起悬浮窗"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
             </div>
@@ -13452,10 +13694,6 @@ function ensureFloatingWindow() {
         saveSettingsDebounced();
     });
 
-    win.querySelector('#nmcnativeUiStyleBtn')?.addEventListener('click', event => {
-        event.stopPropagation();
-        openUiThemeStylePanel();
-    });
     win.querySelector('#nmcnativeThemeToggle')?.addEventListener('click', event => {
         event.stopPropagation();
         const current = win.dataset.nmcTheme;
