@@ -808,6 +808,15 @@ const state = {
     floatingLyricsCleanup: null,
     floatingLyricsPeekTimer: null,
     floatingLyricsSuppressPeekUntil: 0,
+    clientDevice: 'desktop',
+    statusLoaded: false,
+    backendReachable: true,
+    backendError: '',
+    neteaseApi: null,
+    togetherDiagnostics: null,
+    togetherNativeStatus: null,
+    lastLoggedTogetherIssueKey: '',
+    operationMessageFromTogether: false,
 };
 
 function initializeSettings() {
@@ -1094,7 +1103,7 @@ function applyUiTheme(theme, { persist = true } = {}) {
     renderFloatingLyricsStyleControls();
 }
 
-function activateTab(tab, { persist = true } = {}) {
+function activateTab(tab, { persist = true, userInitiated = false } = {}) {
     const selected = ['player', 'together', 'playlists', 'prompts', 'account'].includes(tab)
         ? tab
         : 'player';
@@ -1106,16 +1115,39 @@ function activateTab(tab, { persist = true } = {}) {
     document.querySelectorAll('[data-nmcnative-panel]').forEach(panel => {
         panel.dataset.active = String(panel.dataset.nmcnativePanel === selected);
     });
+    const viewport = document.querySelector('#nmcnativeAppCore .nmcnative-viewport');
+    if (viewport && userInitiated) {
+        viewport.scrollTop = 0;
+    }
     if (persist && extension_settings[EXTENSION_KEY]) {
         extension_settings[EXTENSION_KEY].activeTab = selected;
         saveSettingsDebounced();
     }
     if (selected === 'together') {
-        startMessagePolling();
-        if (element('nmcnativeTogetherMode')?.value === 'native' || state.inTogetherRoom) {
-            startTogetherPolling();
+        if (state.operationMessageFromTogether || isMobileClient()) {
+            clearOperationMessage();
+        }
+        renderTogetherVisibility({ logIssue: userInitiated });
+        if (canRunTogetherRequests()) {
+            startMessagePolling();
+            if (currentTogetherMode() === 'native') {
+                void refreshNativeServiceState().then(() => {
+                    renderTogetherVisibility({ logIssue: userInitiated });
+                });
+            }
+            if (state.inTogetherRoom) {
+                startTogetherPolling();
+            } else {
+                stopTogetherPolling();
+            }
+        } else {
+            stopMessagePolling();
+            stopTogetherPolling();
         }
     } else {
+        if (state.operationMessageFromTogether) {
+            clearOperationMessage();
+        }
         stopMessagePolling();
         stopTogetherPolling();
     }
@@ -1193,10 +1225,21 @@ function setText(id, text) {
     }
 }
 
-function setMessage(text, kind = 'info') {
+function clearOperationMessage() {
+    state.operationMessageFromTogether = false;
     const node = element('nmcnativeOperationStatus');
-    if (kind === 'error' || kind === 'warning') {
-        logEvent(kind, '操作', text);
+    if (node) {
+        node.replaceChildren();
+        node.className = 'nmcnative-message';
+        node.textContent = '';
+    }
+}
+
+function setMessage(text, kind = 'info', { log = true, source = '操作', fromTogether = false } = {}) {
+    const node = element('nmcnativeOperationStatus');
+    state.operationMessageFromTogether = Boolean(fromTogether && text);
+    if (log && (kind === 'error' || kind === 'warning')) {
+        logEvent(kind, source, text);
     }
     if (!node) {
         return;
@@ -1216,9 +1259,16 @@ let pluginLogUnread = 0;
 let backendLogCursor = 0;
 let logWindowFilter = 'all';
 
+function isTogetherLogText(text, source = '') {
+    return source === '一起听' || /\/together\b|一起听/.test(String(text || ''));
+}
+
 function logEvent(level, source, message, detail = '') {
     const text = String(message ?? '').trim();
     if (!text) {
+        return;
+    }
+    if (isMobileClient() && isTogetherLogText(text, source)) {
         return;
     }
     const normalizedLevel = LOG_LEVEL_LABELS[level] ? level : 'info';
@@ -1280,13 +1330,17 @@ async function pullBackendLogs() {
         }
         for (const entry of Array.isArray(result?.logs) ? result.logs : []) {
             backendLogCursor = Math.max(backendLogCursor, Number(entry.id) || 0);
+            const entryMessage = String(entry.message || '');
+            if (isMobileClient() && isTogetherLogText(entryMessage)) {
+                continue;
+            }
             pluginLogSeq += 1;
             pluginLogEntries.push({
                 id: pluginLogSeq,
                 time: Number(entry.time) || Date.now(),
                 level: LOG_LEVEL_LABELS[entry.level] ? entry.level : 'info',
                 source: '后端',
-                message: String(entry.message || ''),
+                message: entryMessage,
                 detail: '',
                 count: 1,
             });
@@ -1357,6 +1411,7 @@ function ensureLogWindow() {
         } else if (action === 'clear') {
             pluginLogEntries.length = 0;
             pluginLogUnread = 0;
+            state.lastLoggedTogetherIssueKey = '';
             updateLogBadges();
             await api('/logs/clear', { method: 'POST', body: {}, timeoutMs: 8000 }).catch(() => {});
             renderLogWindow();
@@ -1556,7 +1611,14 @@ function shouldAttachTabAccountHeader(path) {
 }
 
 async function api(path, { method = 'GET', body, timeoutMs = API_DEFAULT_TIMEOUT_MS, accountId = undefined } = {}) {
+    const mobileClient = isMobileClient();
+    if (mobileClient && String(path || '').startsWith('/together/')) {
+        const unsupported = new Error('当前设备不支持：手机端不支持「一起听」板块，请在电脑端打开酒馆使用。');
+        unsupported.skipPluginLog = true;
+        throw unsupported;
+    }
     const headers = { ...getRequestHeaders() };
+    headers['X-NMCNative-Client-Device'] = mobileClient ? 'mobile' : 'desktop';
     const effectiveAccountId = accountId !== undefined
         ? String(accountId || '').trim()
         : String(state.activeAccountId || '').trim();
@@ -1673,7 +1735,9 @@ async function withBusy(label, task) {
     try {
         return await task();
     } catch (error) {
-        setMessage(error?.message || String(error), 'error');
+        setMessage(error?.message || String(error), 'error', {
+            log: !error?.skipPluginLog,
+        });
         return undefined;
     } finally {
         state.busyCount = Math.max(0, state.busyCount - 1);
@@ -2176,16 +2240,23 @@ async function saveSecondaryAiConfig() {
 async function refreshStatus({ silent = false, accountId = undefined } = {}) {
     try {
         const status = await api('/status', { accountId });
+        state.statusLoaded = true;
+        state.backendReachable = true;
+        state.backendError = '';
         state.accounts = Array.isArray(status.accounts) ? status.accounts : [];
         state.activeAccountId = String(status.activeAccountId || '');
         const matchedAccount = state.accounts.find(item => item.id === state.activeAccountId);
         state.activeAccountUid = String(status.userId || matchedAccount?.userId || '');
         state.loggedIn = status.loggedIn === true;
         state.togetherEnabled = status.togetherEnabled === true;
+        state.neteaseApi = status.neteaseApi || null;
+        state.togetherDiagnostics = status.togetherDiagnostics || null;
         renderSecondaryAiConfig(status.secondaryAi || {});
         renderAccounts();
         renderLoginStatus(status);
-        renderTogetherVisibility();
+        renderTogetherVisibility({
+            logIssue: extension_settings[EXTENSION_KEY]?.activeTab === 'together',
+        });
         updateActiveLabel();
         updatePlaylistControls();
         const apiState = status.neteaseApi || {};
@@ -2205,6 +2276,12 @@ async function refreshStatus({ silent = false, accountId = undefined } = {}) {
         }
         return status;
     } catch (error) {
+        state.statusLoaded = true;
+        state.backendReachable = false;
+        state.backendError = error?.message || String(error);
+        renderTogetherVisibility({
+            logIssue: extension_settings[EXTENSION_KEY]?.activeTab === 'together',
+        });
         setConnectionState('无法连接插件后端', 'error');
         if (!silent) {
             setMessage(error?.message || String(error), 'error');
@@ -2278,7 +2355,7 @@ async function checkQr(key, targetAccountId, token) {
             resetPlaylistControls();
             const status = await refreshStatus({ silent: true, accountId: loggedInAccountId });
             const tasks = [refreshCurrentPlaylist(), refreshPlaylists(), refreshPlayerPlaylists()];
-            if (status.togetherEnabled) {
+            if (canRunTogetherRequests()) {
                 tasks.push(refreshTogetherState(), refreshTogetherMessageContacts());
             }
             await Promise.allSettled(tasks);
@@ -2409,25 +2486,408 @@ function resetTogetherMessageState() {
     renderTogetherReplyLog();
 }
 
-function renderTogetherVisibility() {
+function detectClientDevice(env = null) {
+    const snapshot = env || {
+        userAgent: globalThis.navigator?.userAgent || '',
+        userAgentDataMobile: globalThis.navigator?.userAgentData?.mobile,
+        maxTouchPoints: Number(globalThis.navigator?.maxTouchPoints) || 0,
+        coarseNoHover: Boolean(
+            globalThis.window?.matchMedia?.('(any-hover: none) and (pointer: coarse)')?.matches,
+        ),
+        viewportWidth: Number(globalThis.window?.innerWidth) || 0,
+        screenWidth: Number(globalThis.window?.screen?.width) || 0,
+    };
+    if (snapshot.userAgentDataMobile === true) {
+        return 'mobile';
+    }
+    const ua = String(snapshot.userAgent || '');
+    if (/Android|webOS|iPhone|iPod|BlackBerry|IEMobile|Opera Mini|HarmonyOS|Mobile|XiaoMi|MIUI|Phone/i.test(ua)) {
+        return 'mobile';
+    }
+    if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && Number(snapshot.maxTouchPoints) > 1)) {
+        return 'mobile';
+    }
+    const smallestSide = Math.min(
+        Number(snapshot.screenWidth) || 9999,
+        Number(snapshot.viewportWidth) || 9999,
+    );
+    if (
+        !/Windows NT/i.test(ua)
+        && Number(snapshot.maxTouchPoints) > 0
+        && snapshot.coarseNoHover === true
+        && smallestSide <= 1024
+    ) {
+        return 'mobile';
+    }
+    return 'desktop';
+}
+
+function diagnoseTogetherAccess({
+    device = 'desktop',
+    statusLoaded = true,
+    backendReachable = true,
+    backendError = '',
+    loggedIn = false,
+    accountLabel = '',
+    togetherEnabled = false,
+    mode = 'local',
+    neteaseApi = null,
+    diagnostics = null,
+    nativeStatus = null,
+} = {}) {
+    if (device === 'mobile' || diagnostics?.serverIsMobile === true) {
+        const title = '当前设备不支持';
+        const detail = '检测到当前使用的是手机端，设备不支持「一起听」板块，请在电脑端打开酒馆使用。';
+        return {
+            code: 'mobile_unsupported',
+            supported: false,
+            usable: false,
+            blocking: true,
+            level: 'error',
+            icon: 'fa-mobile-screen',
+            title,
+            detail,
+            message: `${title}：${detail}`,
+            action: null,
+            shouldLog: false,
+        };
+    }
+
+    if (!statusLoaded) {
+        return {
+            code: 'checking',
+            supported: true,
+            usable: false,
+            blocking: true,
+            level: 'info',
+            icon: 'fa-spinner',
+            title: '正在检查一起听环境',
+            detail: '正在读取电脑端插件服务、网易云 API 与账号状态...',
+            message: '',
+            action: null,
+            shouldLog: false,
+        };
+    }
+
+    const desktopIssue = ({
+        code,
+        blocking = true,
+        level = 'error',
+        icon = level === 'warning' ? 'fa-triangle-exclamation' : 'fa-circle-exclamation',
+        title,
+        detail,
+        action = null,
+    }) => ({
+        code,
+        supported: true,
+        usable: !blocking,
+        blocking,
+        level,
+        icon,
+        title,
+        detail,
+        message: `${title}：${detail}`,
+        action,
+        shouldLog: true,
+    });
+
+    if (backendReachable === false) {
+        return desktopIssue({
+            code: 'backend_unreachable',
+            blocking: true,
+            title: '无法连接插件后端服务',
+            detail: `${backendError ? `${backendError}。` : ''}请确认 SillyTavern 根目录 config.yaml 已设置 enableServerPlugins: true，检查 plugins/netease-music-companion-native 已安装，保存后重启酒馆。`,
+        });
+    }
+
+    if (neteaseApi && neteaseApi.ready === false) {
+        return desktopIssue({
+            code: 'netease_api_down',
+            blocking: true,
+            title: '本地网易云 API 服务未运行',
+            detail: neteaseApi.error
+                ? `NeteaseCloudMusicApi 启动失败：${neteaseApi.error}。请检查电脑 3000 端口是否被其他程序占用，或重启酒馆重新拉起服务。`
+                : 'NeteaseCloudMusicApi（默认端口 3000）未就绪，请检查本机 3000 端口占用情况，或重启酒馆让插件自动启动服务。',
+        });
+    }
+
+    if (!togetherEnabled) {
+        const hasReceiver = diagnostics?.userNeteaseIdConfigured === true;
+        const validReceiver = diagnostics?.userNeteaseIdValid === true;
+        if (diagnostics && !hasReceiver) {
+            return desktopIssue({
+                code: 'config_disabled_and_no_uid',
+                blocking: true,
+                title: '尚未在配置文件中开启「一起听」',
+                detail: '请打开酒馆目录下的 plugins/netease-music-companion-native/config.json，将 "enableTogetherListen" 改为 true，并在 "user_netease_id" 中填入你本人接收邀请的纯数字网易云用户 ID，保存后重启酒馆。',
+            });
+        }
+        if (diagnostics && !validReceiver) {
+            return desktopIssue({
+                code: 'config_disabled_and_bad_uid',
+                blocking: true,
+                title: '未开启「一起听」，且接收人 ID 格式有误',
+                detail: '请打开酒馆目录下的 plugins/netease-music-companion-native/config.json，将 "enableTogetherListen" 改为 true，并将 "user_netease_id" 改为纯数字的网易云用户 ID（不能填昵称或说明文字），保存后重启酒馆。',
+            });
+        }
+        return desktopIssue({
+            code: 'config_disabled',
+            blocking: true,
+            title: '尚未开启「一起听」开关',
+            detail: hasReceiver
+                ? '你的接收人 ID 已填好，只需打开酒馆目录下的 plugins/netease-music-companion-native/config.json，将 "enableTogetherListen" 改为 true，保存后重启酒馆即可。'
+                : '请打开酒馆目录下的 plugins/netease-music-companion-native/config.json，将 "enableTogetherListen" 改为 true 并填写纯数字 "user_netease_id"，保存后重启酒馆。',
+        });
+    }
+
+    const label = String(accountLabel || '当前槽位').trim();
+    if (!loggedIn) {
+        if (diagnostics?.hasCookie) {
+            return desktopIssue({
+                code: 'cookie_expired',
+                blocking: true,
+                title: '当前网易云账号登录已过期',
+                detail: `账号「${label}」的登录凭证已失效，无法创建一起听房间或收发私信。请前往「账号」板块重新扫码登录。`,
+                action: { id: 'goto-account', label: '去账号页重新扫码' },
+            });
+        }
+        return desktopIssue({
+            code: 'not_logged_in',
+            blocking: true,
+            title: '当前账号尚未扫码登录网易云',
+            detail: `账号「${label}」还未登录网易云。请先前往「账号」板块扫码登录角色使用的网易云账号，登录成功后再使用一起听。`,
+            action: { id: 'goto-account', label: '去账号页扫码登录' },
+        });
+    }
+
+    if (diagnostics) {
+        if (!diagnostics.userNeteaseIdConfigured) {
+            return desktopIssue({
+                code: 'missing_user_id',
+                blocking: mode === 'native',
+                level: mode === 'native' ? 'error' : 'warning',
+                title: '缺少接收邀请的 user_netease_id',
+                detail: '已在 config.json 开启一起听，但 "user_netease_id" 为空，无法自动发邀请或启动桌面原生联动。请在 plugins/netease-music-companion-native/config.json 中填入你本人手机网易云的纯数字用户 ID 并重启酒馆。',
+            });
+        }
+        if (!diagnostics.userNeteaseIdValid) {
+            return desktopIssue({
+                code: 'invalid_user_id',
+                blocking: mode === 'native',
+                level: 'error',
+                title: 'config.json 中的 user_netease_id 格式无效',
+                detail: '"user_netease_id" 必须填写纯数字的网易云用户 ID（不能填昵称或默认提示文字）。请修改 plugins/netease-music-companion-native/config.json 并重启酒馆。',
+            });
+        }
+        if (diagnostics.userNeteaseIdSameAsAccount) {
+            return desktopIssue({
+                code: 'same_user_id_as_account',
+                blocking: false,
+                level: 'warning',
+                title: '接收邀请 ID 与当前插件登录账号相同',
+                detail: 'config.json 中的 "user_netease_id" 与插件当前登录的网易云账号是同一个 ID（不能自己邀请自己一起听）。请将插件切换为角色小号，或把 user_netease_id 改为你本人大号的数字 ID。',
+            });
+        }
+    }
+
+    if (mode === 'native') {
+        const nativeInfo = diagnostics?.native || {};
+        const switchToLocalAction = { id: 'switch-local', label: '切换为免客户端模式' };
+        if (nativeInfo.remoteConfigured && !nativeInfo.remoteTokenConfigured) {
+            return desktopIssue({
+                code: 'native_missing_remote_token',
+                blocking: false,
+                title: '远程原生一起听服务缺少 Token',
+                detail: 'config.json 已配置 togetherNative.remoteUrl，但未填写 remoteToken，无法通过鉴权。请补全 remoteToken 后重启酒馆，或改用免客户端模式。',
+                action: switchToLocalAction,
+            });
+        }
+        if (!nativeInfo.remoteConfigured && nativeInfo.serviceScriptFound === false) {
+            return desktopIssue({
+                code: 'native_missing_script',
+                blocking: false,
+                title: '缺少内置原生一起听服务脚本',
+                detail: '未找到 plugins/netease-music-companion-native/together-native/service.py，插件安装不完整，请重新运行 install 安装脚本，或改用免客户端模式。',
+                action: switchToLocalAction,
+            });
+        }
+        if (!nativeInfo.remoteConfigured && nativeInfo.desktopPlatformSupported === false) {
+            return desktopIssue({
+                code: 'native_unsupported_server_os',
+                blocking: false,
+                title: '当前服务端系统不支持本机桌面客户端联动',
+                detail: '酒馆服务端未运行在 Windows 或 macOS 系统上，且未配置 remoteUrl，无法直接控制网易云桌面客户端。请改用免客户端模式，或配置远程桌面原生服务。',
+                action: switchToLocalAction,
+            });
+        }
+        if (!nativeInfo.remoteConfigured && nativeInfo.desktopClientFound === false) {
+            return desktopIssue({
+                code: 'native_client_not_found',
+                blocking: false,
+                title: '电脑上未检测到网易云音乐桌面客户端',
+                detail: nativeInfo.appPathConfigured
+                    ? 'config.json 中 togetherNative.appPath 指向的网易云客户端路径不存在，请核对 cloudmusic.exe 路径后重启酒馆，或改用免客户端模式。'
+                    : '在默认安装位置未找到网易云音乐桌面版（cloudmusic.exe）。请先在电脑安装网易云桌面客户端，或在 config.json 的 togetherNative.appPath 中指定安装路径，或改用免客户端模式。',
+                action: switchToLocalAction,
+            });
+        }
+        if (nativeStatus && (nativeStatus.accountMatchesClient === false || nativeStatus.accountMatchesCookie === false)) {
+            return desktopIssue({
+                code: 'native_account_mismatch',
+                blocking: false,
+                title: '电脑网易云客户端与插件登录账号不一致',
+                detail: '电脑上打开的网易云桌面客户端所登录账号与插件当前选中账号不是同一个，创建房间会被拦截。请先在电脑网易云客户端切换为同一账号。',
+            });
+        }
+        if (nativeStatus?.running && nativeStatus?.details?.client && nativeStatus.details.client.available === false) {
+            return desktopIssue({
+                code: 'native_cdp_unavailable',
+                blocking: false,
+                title: '未能连接电脑网易云桌面客户端',
+                detail: `${nativeStatus.details.client.error || '网易云桌面客户端未打开或本地调试端口 9222 未响应'}。请确认电脑已打开并登录网易云桌面客户端，或改用免客户端模式。`,
+                action: switchToLocalAction,
+            });
+        }
+        const nativeError = String(nativeStatus?.lastError || nativeInfo.lastError || '').trim();
+        if (nativeError) {
+            return desktopIssue({
+                code: 'native_service_error',
+                blocking: false,
+                title: '原生一起听服务启动失败',
+                detail: `${nativeError}。请确认电脑已安装 Python 3.9+（可在 config.json 的 togetherNative.pythonPath 指定路径）并打开网易云桌面客户端，或改用免客户端模式。`,
+                action: switchToLocalAction,
+            });
+        }
+    }
+
+    return null;
+}
+
+function isMobileClient() {
+    state.clientDevice = detectClientDevice();
+    return state.clientDevice === 'mobile' || state.togetherDiagnostics?.serverIsMobile === true;
+}
+
+function canRunTogetherRequests() {
+    return !isMobileClient()
+        && state.statusLoaded
+        && state.backendReachable
+        && state.neteaseApi?.ready !== false
+        && state.togetherEnabled
+        && state.loggedIn;
+}
+
+function currentTogetherIssue() {
+    return diagnoseTogetherAccess({
+        device: isMobileClient() ? 'mobile' : 'desktop',
+        statusLoaded: state.statusLoaded,
+        backendReachable: state.backendReachable,
+        backendError: state.backendError,
+        loggedIn: state.loggedIn,
+        accountLabel: accountName(state.activeAccountId),
+        togetherEnabled: state.togetherEnabled,
+        mode: currentTogetherMode(),
+        neteaseApi: state.neteaseApi,
+        diagnostics: state.togetherDiagnostics,
+        nativeStatus: state.togetherNativeStatus,
+    });
+}
+
+function renderTogetherIssueBanner(node, issue) {
+    if (!node) {
+        return;
+    }
+    node.replaceChildren();
+    if (!issue) {
+        node.hidden = true;
+        delete node.dataset.level;
+        delete node.dataset.code;
+        return;
+    }
+    node.hidden = false;
+    node.dataset.level = issue.level || 'error';
+    node.dataset.code = issue.code || '';
+
+    const iconWrap = document.createElement('span');
+    iconWrap.className = 'nmcnative-diag-icon';
+    iconWrap.setAttribute('aria-hidden', 'true');
+    const icon = document.createElement('i');
+    icon.className = `fa-solid ${issue.icon || 'fa-circle-exclamation'}`;
+    iconWrap.append(icon);
+
+    const body = document.createElement('div');
+    body.className = 'nmcnative-diag-body';
+    const title = document.createElement('strong');
+    title.className = 'nmcnative-diag-title';
+    title.textContent = issue.title;
+    const detail = document.createElement('p');
+    detail.className = 'nmcnative-diag-detail';
+    detail.textContent = issue.detail;
+    body.append(title, detail);
+
+    if (issue.action) {
+        const actions = document.createElement('div');
+        actions.className = 'nmcnative-diag-actions';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'nmcnative-diag-btn';
+        btn.textContent = issue.action.label;
+        btn.addEventListener('click', () => {
+            if (issue.action.id === 'goto-account') {
+                activateTab('account', { userInitiated: true });
+            } else if (issue.action.id === 'switch-local') {
+                const modeSelect = element('nmcnativeTogetherMode');
+                if (modeSelect) {
+                    modeSelect.value = 'local';
+                    modeSelect.dispatchEvent(new Event('change'));
+                }
+            }
+        });
+        actions.append(btn);
+        body.append(actions);
+    }
+
+    node.append(iconWrap, body);
+}
+
+function renderTogetherVisibility({ logIssue = false } = {}) {
     const section = element('nmcnativeTogetherSection');
     if (!section) {
         return;
     }
+    const mobile = isMobileClient();
+    const issue = currentTogetherIssue();
+    const blocked = Boolean(issue?.blocking);
+    const usable = !mobile && state.togetherEnabled && !blocked;
+
     section.hidden = false;
-    section.dataset.enabled = state.togetherEnabled ? 'true' : 'false';
-    section.querySelectorAll('button').forEach(button => {
-        button.disabled = !state.togetherEnabled;
-    });
+    section.dataset.enabled = usable ? 'true' : 'false';
+    section.dataset.blocked = blocked ? 'true' : 'false';
+    section.dataset.device = mobile ? 'mobile' : 'desktop';
+
     const disabledNotice = element('nmcnativeTogetherDisabled');
-    if (disabledNotice) {
-        disabledNotice.hidden = state.togetherEnabled;
-    }
+    renderTogetherIssueBanner(disabledNotice, issue);
+
+    section.querySelectorAll('.nmcnative-room-stage button, .nmcnative-sheet-group button, .nmcnative-sheet-group select, .nmcnative-sheet-group input').forEach(control => {
+        control.disabled = state.busy || blocked;
+    });
+
     const playTogetherChip = element('nmcnativePlayTogetherSong');
     if (playTogetherChip) {
-        playTogetherChip.hidden = !state.togetherEnabled;
+        playTogetherChip.hidden = mobile || !state.togetherEnabled;
     }
-    if (state.togetherEnabled) {
+
+    if (logIssue && issue?.shouldLog && issue.message) {
+        const issueKey = `${issue.code}:${issue.detail}`;
+        if (state.lastLoggedTogetherIssueKey !== issueKey) {
+            state.lastLoggedTogetherIssueKey = issueKey;
+            logEvent(issue.level, '一起听', issue.message);
+        }
+    } else if (!issue) {
+        state.lastLoggedTogetherIssueKey = '';
+    }
+
+    if (usable) {
         const copy = element('nmcnativeCopyInvite');
         if (copy && !copy.dataset.url) {
             copy.disabled = true;
@@ -2435,9 +2895,12 @@ function renderTogetherVisibility() {
         updateMessageReplyAvailability();
         return;
     }
-    if (!state.togetherEnabled) {
+    if (mobile || !state.togetherEnabled) {
         resetTogetherPanel();
         resetTogetherMessageState();
+    } else {
+        stopTogetherPolling();
+        stopMessagePolling();
     }
 }
 
@@ -4464,6 +4927,11 @@ async function playSelectedPlayerSong() {
 }
 
 async function playCurrentTogetherSong() {
+    if (isMobileClient()) {
+        const unsupported = new Error('当前设备不支持：手机端不支持「一起听」功能，请在电脑端使用。');
+        unsupported.skipPluginLog = true;
+        throw unsupported;
+    }
     await pollTogetherSongOnce();
     if (!state.currentSong?.songId) {
         throw new Error('一起听房间没有可用歌曲 ID，请先刷新当前歌曲');
@@ -5047,7 +5515,7 @@ function stopMessagePolling() {
 }
 
 async function pollTogetherMessagesOnce() {
-    if (state.messagePollBusy || state.busy || !state.togetherEnabled) {
+    if (state.messagePollBusy || state.busy || !canRunTogetherRequests()) {
         return;
     }
     const section = element('nmcnativeTogetherSection');
@@ -5078,7 +5546,7 @@ function startMessagePolling() {
     stopMessagePolling();
     const section = element('nmcnativeTogetherSection');
     const details = element('nmcnativeTogetherReplyDetails');
-    if (!state.togetherEnabled || !details?.open || section?.dataset.active !== 'true') {
+    if (!canRunTogetherRequests() || !details?.open || section?.dataset.active !== 'true') {
         return;
     }
     void pollTogetherMessagesOnce();
@@ -6053,13 +6521,14 @@ function syncConversationTools() {
 }
 
 async function refreshTogetherState() {
-    if (!state.togetherEnabled) {
+    if (!canRunTogetherRequests()) {
         return;
     }
     const mode = element('nmcnativeTogetherMode')?.value || 'local';
     if (mode === 'native') {
         try {
             const nativeState = await api('/together/native/status');
+            state.togetherNativeStatus = nativeState;
             const client = nativeState?.details?.client || {};
             if (nativeState.running && client.available) {
                 const roomActive = Boolean(client.roomId)
@@ -6105,8 +6574,15 @@ async function refreshNativeServiceState({ start = false } = {}) {
         return;
     }
     if (mode !== 'native') {
+        state.togetherNativeStatus = null;
         status.textContent = '当前模式：免客户端直接用（推荐）';
         status.dataset.kind = 'local';
+        return;
+    }
+    if (!canRunTogetherRequests()) {
+        state.togetherNativeStatus = null;
+        status.textContent = isMobileClient() ? '手机端不支持' : '请先完成上方配置并登录';
+        status.dataset.kind = 'native-offline';
         return;
     }
     try {
@@ -6114,6 +6590,7 @@ async function refreshNativeServiceState({ start = false } = {}) {
             await api('/together/native/start', { method: 'POST', body: {} });
         }
         const result = await api('/together/native/status');
+        state.togetherNativeStatus = result;
         const connection = result.transport === 'remote-http'
             ? '远程服务'
             : `端口 ${result.port}`;
@@ -6128,14 +6605,21 @@ async function refreshNativeServiceState({ start = false } = {}) {
             ? accountMismatch ? 'native-warning' : 'native-online'
             : 'native-offline';
     } catch (error) {
-        status.textContent = error?.message || '独立原生服务不可用';
+        const errMsg = error?.message || '独立原生服务不可用';
+        state.togetherNativeStatus = { running: false, lastError: errMsg };
+        status.textContent = errMsg;
         status.dataset.kind = 'native-offline';
     }
 }
 
 async function refreshCurrentTogetherSong({ startNative = false, timeoutMs = API_DEFAULT_TIMEOUT_MS } = {}) {
+    if (isMobileClient()) {
+        const unsupported = new Error('当前设备不支持：手机端不支持「一起听」板块，请在电脑端使用。');
+        unsupported.skipPluginLog = true;
+        throw unsupported;
+    }
     const mode = element('nmcnativeTogetherMode')?.value || 'local';
-    const errors = [];
+    let nativeErrorMessage = '';
     const applyRefreshedSong = song => {
         const previousSongId = String(state.currentSong?.songId || '');
         renderTogetherSong(song);
@@ -6156,24 +6640,40 @@ async function refreshCurrentTogetherSong({ startNative = false, timeoutMs = API
             await refreshNativeServiceState().catch(() => {});
             return song;
         } catch (error) {
-            errors.push(`原生服务：${error?.message || error}`);
+            nativeErrorMessage = error?.message || String(error);
+            state.togetherNativeStatus = {
+                ...(state.togetherNativeStatus || {}),
+                lastError: nativeErrorMessage,
+            };
+            renderTogetherVisibility();
         }
     }
-    try {
-        const song = await api('/together/now-playing', { timeoutMs });
-        applyRefreshedSong(song);
-        state.togetherPollFailures = 0;
-        return song;
-    } catch (error) {
-        errors.push(`本地逆向：${error?.message || error}`);
+    if (mode === 'local' || state.inTogetherRoom) {
+        try {
+            const song = await api('/together/now-playing', { timeoutMs });
+            applyRefreshedSong(song);
+            state.togetherPollFailures = 0;
+            return song;
+        } catch (error) {
+            const localErr = error?.message || String(error);
+            if (!nativeErrorMessage && /不在一起听房间中/.test(localErr)) {
+                const friendly = '当前尚未加入一起听房间：请先点击「开启一起听」创建房间，或在下方「邀请链接与加入房间」中粘贴分享链接加入后再同步歌曲。';
+                setText('nmcnativeTogetherSong', '未加入房间，开启或加入房间后可同步歌曲');
+                throw new Error(friendly);
+            }
+            if (!nativeErrorMessage) {
+                setText('nmcnativeTogetherSong', `读取失败：${localErr}`);
+                throw new Error(localErr);
+            }
+        }
     }
-    const message = errors.join('；');
-    setText('nmcnativeTogetherSong', `读取失败：${message}`);
+    const message = `桌面客户端联动失败：${nativeErrorMessage}`;
+    setText('nmcnativeTogetherSong', message);
     throw new Error(message);
 }
 
 async function pollTogetherSongOnce() {
-    if (state.togetherPollBusy || document.hidden || !panelVisible()) {
+    if (state.togetherPollBusy || document.hidden || !panelVisible() || !canRunTogetherRequests()) {
         return;
     }
     state.togetherPollBusy = true;
@@ -6196,6 +6696,9 @@ function panelVisible() {
 
 function startTogetherPolling({ pollNow = true } = {}) {
     stopTogetherPolling();
+    if (!canRunTogetherRequests()) {
+        return;
+    }
     const button = element('nmcnativeToggleSongPolling');
     if (button) {
         button.textContent = '自动刷新中';
@@ -7149,7 +7652,7 @@ async function switchAccount() {
     } else {
         resetPlaylistControls();
     }
-    if (status.togetherEnabled) {
+    if (canRunTogetherRequests()) {
         tasks.push(refreshTogetherState());
         tasks.push(refreshTogetherMessageContacts());
     }
@@ -8762,12 +9265,95 @@ function injectStyles() {
         /* Tab 3: Listen Together & DMs */
         .nmcnative-app-core .nmcnative-module-disabled {
             margin: 0 0 14px;
-            padding: 10px 12px;
-            border-radius: 12px;
-            background: rgba(255, 149, 0, .14);
-            color: var(--nmc-warn-text);
+            padding: 12px 14px;
+            border-radius: 14px;
+            background: rgba(255, 59, 48, .11);
+            border: 1px solid rgba(255, 59, 48, .2);
+            color: var(--nmc-err-text);
             font-size: .76rem;
-            line-height: 1.45;
+            line-height: 1.5;
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+        }
+        .nmcnative-app-core .nmcnative-module-disabled[hidden] {
+            display: none !important;
+        }
+        .nmcnative-app-core .nmcnative-module-disabled[data-level="warning"] {
+            background: rgba(255, 149, 0, .12);
+            border-color: rgba(255, 149, 0, .24);
+            color: var(--nmc-warn-text);
+        }
+        .nmcnative-app-core .nmcnative-module-disabled[data-level="info"] {
+            background: var(--nmc-fill);
+            border-color: var(--nmc-hairline);
+            color: var(--nmc-sub);
+        }
+        .nmcnative-app-core .nmcnative-diag-icon {
+            width: 26px;
+            height: 26px;
+            border-radius: 50%;
+            background: rgba(255, 59, 48, .15);
+            color: var(--nmc-err-text);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: .76rem;
+            flex-shrink: 0;
+            margin-top: 1px;
+        }
+        .nmcnative-app-core .nmcnative-module-disabled[data-level="warning"] .nmcnative-diag-icon {
+            background: rgba(255, 149, 0, .16);
+            color: var(--nmc-warn-text);
+        }
+        .nmcnative-app-core .nmcnative-module-disabled[data-level="info"] .nmcnative-diag-icon {
+            background: var(--nmc-subtle);
+            color: var(--nmc-sub);
+        }
+        .nmcnative-app-core .nmcnative-diag-body {
+            min-width: 0;
+            flex: 1;
+        }
+        .nmcnative-app-core .nmcnative-diag-title {
+            display: block;
+            font-size: .82rem;
+            font-weight: 700;
+            line-height: 1.35;
+            margin-bottom: 3px;
+        }
+        .nmcnative-app-core .nmcnative-diag-detail {
+            margin: 0;
+            font-size: .75rem;
+            line-height: 1.5;
+            opacity: .95;
+            word-break: break-word;
+        }
+        .nmcnative-app-core .nmcnative-diag-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-top: 9px;
+        }
+        .nmcnative-app-core .nmcnative-diag-btn {
+            appearance: none;
+            height: 26px;
+            padding: 0 11px;
+            border-radius: 999px;
+            border: 0 !important;
+            background: var(--nmc-ink) !important;
+            color: var(--nmc-ink-fg) !important;
+            font-size: .72rem;
+            font-weight: 600;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+        .nmcnative-app-core #nmcnativeTogetherSection[data-blocked="true"] .nmcnative-room-stage,
+        .nmcnative-app-core #nmcnativeTogetherSection[data-blocked="true"] .nmcnative-sheet-group {
+            opacity: .42;
+            pointer-events: none;
+            user-select: none;
         }
         .nmcnative-app-core .nmcnative-room-stage {
             padding: 4px 0 14px;
@@ -10527,7 +11113,7 @@ function panelHtml() {
                         </section>
 
                         <section id="nmcnativeTogetherSection" class="nmcnative-section" data-nmcnative-panel="together" data-active="false">
-                            <p id="nmcnativeTogetherDisabled" class="nmcnative-module-disabled">需在插件 config.json 开启 enableTogetherListen 并填写 user_netease_id 后使用。</p>
+                            <div id="nmcnativeTogetherDisabled" class="nmcnative-module-disabled" role="alert" hidden></div>
 
                             <div class="nmcnative-room-stage">
                                 <div class="nmcnative-room-head">
@@ -11038,9 +11624,12 @@ function setFloatingWindowOpen(open, { persist = true } = {}) {
     }
     syncPanelMounting();
     if (open && extension_settings[EXTENSION_KEY]?.activeTab === 'together') {
-        startMessagePolling();
-        if (element('nmcnativeTogetherMode')?.value === 'native' || state.inTogetherRoom) {
-            startTogetherPolling();
+        renderTogetherVisibility({ logIssue: true });
+        if (canRunTogetherRequests()) {
+            startMessagePolling();
+            if (state.inTogetherRoom) {
+                startTogetherPolling();
+            }
         }
     }
 }
@@ -11393,7 +11982,7 @@ function bindEvents() {
         syncPanelMounting();
     });
     document.querySelectorAll('[data-nmcnative-tab]').forEach(button => {
-        button.addEventListener('click', () => activateTab(button.dataset.nmcnativeTab));
+        button.addEventListener('click', () => activateTab(button.dataset.nmcnativeTab, { userInitiated: true }));
     });
     document.querySelectorAll('.nmcnative-playlist-shelf').forEach(shelf => {
         shelf.addEventListener('wheel', event => {
@@ -11447,11 +12036,12 @@ function bindEvents() {
                 }
                 await refreshNativeServiceState({ start: nextMode === 'native' });
                 await refreshTogetherState().catch(() => {});
+                renderTogetherVisibility({ logIssue: true });
             },
         ).then(() => {
-            if (nextMode === 'native') {
+            if (state.inTogetherRoom && canRunTogetherRequests()) {
                 startTogetherPolling();
-            } else if (!state.inTogetherRoom) {
+            } else {
                 stopTogetherPolling();
             }
         });
@@ -11518,7 +12108,7 @@ function bindEvents() {
                 if (status.loggedIn) {
                     tasks.push(refreshPlaylists(), refreshPlayerPlaylists());
                 }
-                if (status.togetherEnabled) {
+                if (canRunTogetherRequests()) {
                     tasks.push(refreshTogetherState(), refreshTogetherMessageContacts());
                 }
                 await Promise.allSettled(tasks);
@@ -11785,7 +12375,11 @@ function bindEvents() {
         });
     });
     element('nmcnativeTogetherReplyDetails').addEventListener('toggle', event => {
-        if (event.target.open && state.togetherEnabled && state.messageContacts.length === 0) {
+        if (!canRunTogetherRequests()) {
+            stopMessagePolling();
+            return;
+        }
+        if (event.target.open && state.messageContacts.length === 0) {
             void withBusy('正在读取网易云私信...', refreshTogetherMessageContacts);
             startMessagePolling();
         } else if (event.target.open) {
@@ -12001,7 +12595,7 @@ function bindEvents() {
     });
 
     document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && extension_settings[EXTENSION_KEY]?.activeTab === 'together') {
+        if (!document.hidden && extension_settings[EXTENSION_KEY]?.activeTab === 'together' && canRunTogetherRequests()) {
             if (state.messagePollTimer) {
                 void pollTogetherMessagesOnce();
             }
@@ -12048,11 +12642,14 @@ async function initializePanel() {
             await refreshPlaylists().catch(() => {});
             await refreshPlayerPlaylists().catch(() => {});
         }
-        if (status.togetherEnabled) {
+        if (canRunTogetherRequests()) {
             await refreshTogetherState().catch(() => {});
             await refreshNativeServiceState().catch(() => {});
             await refreshTogetherMessageContacts().catch(() => {});
-            startMessagePolling();
+            if (extension_settings[EXTENSION_KEY].activeTab === 'together') {
+                renderTogetherVisibility({ logIssue: true });
+                startMessagePolling();
+            }
         }
     } catch {
         setMessage('插件后端不可用。请确认 SillyTavern 已启用服务端插件并重启。', 'error');

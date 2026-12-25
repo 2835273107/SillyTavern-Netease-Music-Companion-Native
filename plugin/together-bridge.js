@@ -87,6 +87,7 @@ export function normalizeRemoteUrl(value) {
 export class TogetherBridge {
     constructor() {
         this.service = null;
+        this.lastError = '';
     }
 
     async health(service = this.service) {
@@ -167,16 +168,19 @@ export class TogetherBridge {
             && !forceRestart
             && await this.health()
         ) {
+            this.lastError = '';
             return this.describe();
         }
         await this.stopService();
 
         if (!cookie) {
-            throw new TogetherBridgeError('当前账号未登录，无法启动独立一起听服务', 409);
+            this.lastError = '当前账号未登录，无法启动独立一起听服务';
+            throw new TogetherBridgeError(this.lastError, 409);
         }
         if (normalizedRemoteUrl) {
             if (!remoteToken) {
-                throw new TogetherBridgeError('使用远程一起听服务时必须配置 remoteToken', 400);
+                this.lastError = '使用远程一起听服务时必须配置 remoteToken';
+                throw new TogetherBridgeError(this.lastError, 400);
             }
             const service = {
                 accountId,
@@ -187,7 +191,8 @@ export class TogetherBridge {
             this.service = service;
             if (!(await this.health(service))) {
                 this.service = null;
-                throw new TogetherBridgeError('无法连接远程一起听服务，请检查 remoteUrl、Token、HTTPS 和服务状态', 503);
+                this.lastError = '无法连接远程一起听服务，请检查 remoteUrl、Token、HTTPS 和服务状态';
+                throw new TogetherBridgeError(this.lastError, 503);
             }
             try {
                 // /health is intentionally public; an authenticated status call
@@ -195,12 +200,15 @@ export class TogetherBridge {
                 await this.getStatus();
             } catch (error) {
                 this.service = null;
+                this.lastError = safeErrorText(error?.message || error);
                 throw error;
             }
+            this.lastError = '';
             return this.describe();
         }
         if (!fs.existsSync(SERVICE_SCRIPT)) {
-            throw new TogetherBridgeError('未找到内置一起听服务，请重新安装插件', 503);
+            this.lastError = '未找到内置一起听服务，请重新安装插件';
+            throw new TogetherBridgeError(this.lastError, 503);
         }
 
         let lastError = '';
@@ -271,6 +279,7 @@ export class TogetherBridge {
                     break;
                 }
                 if (await this.health(service)) {
+                    this.lastError = '';
                     return this.describe();
                 }
                 await wait(250);
@@ -284,8 +293,9 @@ export class TogetherBridge {
             }
         }
 
+        this.lastError = safeErrorText(lastError) || '独立一起听服务启动失败';
         throw new TogetherBridgeError(
-            safeErrorText(lastError) || '独立一起听服务启动失败',
+            this.lastError,
             503,
         );
     }
@@ -329,7 +339,11 @@ export class TogetherBridge {
 
     describe() {
         if (!this.service) {
-            return { running: false, source: 'native' };
+            return {
+                running: false,
+                source: 'native',
+                ...(this.lastError ? { lastError: this.lastError } : {}),
+            };
         }
         return {
             running: true,
@@ -338,6 +352,7 @@ export class TogetherBridge {
             port: this.service.port,
             transport: this.service.transport,
             remote: this.service.transport === 'remote-http',
+            ...(this.service.lastError ? { lastError: this.service.lastError } : {}),
         };
     }
 

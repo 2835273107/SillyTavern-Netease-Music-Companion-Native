@@ -1721,11 +1721,126 @@ function togetherDisabled() {
     return settings.enableTogetherListen !== true;
 }
 
-function rejectTogetherDisabled(response) {
+function isMobileServerEnvironment() {
+    return process.platform === 'android' || Boolean(process.env.TERMUX_VERSION);
+}
+
+function isMobileClientRequest(request) {
+    const header = cleanText(request?.headers?.['x-nmcnative-client-device'], 20).toLowerCase();
+    if (header === 'mobile') {
+        return true;
+    }
+    if (header === 'desktop') {
+        return false;
+    }
+    const ua = String(request?.headers?.['user-agent'] || '');
+    return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|HarmonyOS|Mobile/i.test(ua);
+}
+
+function detectDesktopNeteaseClientPath() {
+    const nativeService = settings?.togetherNative || {};
+    const configured = cleanText(
+        nativeService.appPath || process.env.NETEASE_NATIVE_NATIVE_CLIENT_PATH,
+        1000,
+    );
+    if (configured) {
+        try {
+            const stat = fs.statSync(configured);
+            return {
+                configured: true,
+                found: process.platform === 'darwin'
+                    ? stat.isDirectory() || stat.isFile()
+                    : stat.isFile(),
+            };
+        } catch {
+            return { configured: true, found: false };
+        }
+    }
+    if (process.platform === 'darwin') {
+        try {
+            return {
+                configured: false,
+                found: fs.statSync('/Applications/NeteaseMusic.app').isDirectory(),
+            };
+        } catch {
+            return { configured: false, found: false };
+        }
+    }
+    if (process.platform === 'win32') {
+        const candidates = [
+            'D:\\CloudMusic\\cloudmusic.exe',
+            path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Netease', 'CloudMusic', 'cloudmusic.exe'),
+            path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Netease', 'CloudMusic', 'cloudmusic.exe'),
+            path.join(process.env.LOCALAPPDATA || '', 'Netease', 'CloudMusic', 'cloudmusic.exe'),
+        ];
+        return {
+            configured: false,
+            found: candidates.some(candidate => {
+                try {
+                    return Boolean(candidate) && fs.statSync(candidate).isFile();
+                } catch {
+                    return false;
+                }
+            }),
+        };
+    }
+    return { configured: false, found: false };
+}
+
+function describeTogetherEnvironment(account) {
+    const rawReceiverId = cleanText(settings?.user_netease_id, 80);
+    const accountUid = cleanText(account?.userId, 80);
+    const nativeConfig = settings?.togetherNative || {};
+    const remoteConfigured = Boolean(cleanText(nativeConfig.remoteUrl, 1000));
+    const remoteTokenConfigured = Boolean(cleanText(nativeConfig.remoteToken, 1000));
+    const serviceScriptPath = path.join(PLUGIN_DIR, 'together-native', 'service.py');
+    let serviceScriptFound = false;
+    try {
+        serviceScriptFound = fs.statSync(serviceScriptPath).isFile();
+    } catch {
+        serviceScriptFound = false;
+    }
+    const desktopClient = detectDesktopNeteaseClientPath();
+    const bridgeState = nativeBridge.describe();
+    return {
+        enabled: settings?.enableTogetherListen === true,
+        hasCookie: Boolean(accountCookie(account)),
+        userNeteaseIdConfigured: Boolean(rawReceiverId),
+        userNeteaseIdValid: /^\d{1,20}$/.test(rawReceiverId),
+        userNeteaseIdSameAsAccount: Boolean(accountUid && rawReceiverId && accountUid === rawReceiverId),
+        serverIsMobile: isMobileServerEnvironment(),
+        native: {
+            running: bridgeState.running === true,
+            lastError: cleanText(bridgeState.lastError, 300),
+            serviceScriptFound,
+            remoteConfigured,
+            remoteTokenConfigured,
+            desktopPlatformSupported: ['win32', 'darwin'].includes(process.platform),
+            appPathConfigured: desktopClient.configured,
+            desktopClientFound: desktopClient.found,
+        },
+    };
+}
+
+function togetherDisabledErrorMessage(request = null) {
+    if (isMobileClientRequest(request)) {
+        return '当前为手机端，设备不支持「一起听」功能，请在电脑端使用';
+    }
+    const missingId = !/^\d{1,20}$/.test(cleanText(settings?.user_netease_id, 80));
+    return missingId
+        ? '一起听模块未启用：请打开酒馆目录下的 plugins/netease-music-companion-native/config.json，将 "enableTogetherListen" 设为 true 并填写纯数字 "user_netease_id"，保存后重启酒馆'
+        : '一起听模块未启用：请打开酒馆目录下的 plugins/netease-music-companion-native/config.json，将 "enableTogetherListen" 设为 true，保存后重启酒馆';
+}
+
+function rejectTogetherDisabled(response, request = null) {
+    if (isMobileClientRequest(request)) {
+        response.status(403).json({ error: '当前为手机端，设备不支持「一起听」功能，请在电脑端使用' });
+        return true;
+    }
     if (!togetherDisabled()) {
         return false;
     }
-    response.status(403).json({ error: '一起听模块未启用，请在 config.json 中设置 enableTogetherListen: true' });
+    response.status(403).json({ error: togetherDisabledErrorMessage(request) });
     return true;
 }
 
@@ -1888,15 +2003,21 @@ function shouldUseNativeRoomMode(request, accountId = '') {
 }
 
 async function ensureNativeService({ forceRestart = false, request = null } = {}) {
+    if (request && isMobileClientRequest(request)) {
+        throw new PublicError('当前为手机端，设备不支持「一起听」功能，请在电脑端使用', 403);
+    }
     if (!settings.enableTogetherListen) {
-        throw new PublicError('一起听模块未启用，请在 config.json 中设置 enableTogetherListen: true', 403);
+        throw new PublicError(togetherDisabledErrorMessage(request), 403);
     }
     const { accountId, cookie } = request
         ? requestCookieOrThrow(request)
         : { accountId: getActiveAccount().accountId, cookie: activeCookieOrThrow() };
     const nativeService = settings.togetherNative || {};
     if (!settings.user_netease_id) {
-        throw new PublicError('请先在 config.json 配置 user_netease_id');
+        throw new PublicError('缺少接收邀请的用户 ID：请在 plugins/netease-music-companion-native/config.json 中填写纯数字 "user_netease_id" 并重启酒馆');
+    }
+    if (!/^\d{1,20}$/.test(cleanText(settings.user_netease_id, 80))) {
+        throw new PublicError('config.json 中的 "user_netease_id" 格式无效（必须是纯数字网易云用户 ID），请修改后重启酒馆');
     }
     return nativeBridge.startService({
         accountId,
@@ -1923,8 +2044,14 @@ function wrapRoute(handler) {
             const message = error instanceof PublicError || error?.name === 'TogetherBridgeError'
                 ? error.message
                 : '插件处理请求失败';
-            // Never print cookies, query strings, request bodies, or upstream payloads.
-            pluginLog(status >= 500 ? 'error' : 'warning', `${request.method} ${request.path}: ${message}`);
+            // Suppress Listen Together errors originating from mobile clients so
+            // mobile users never have their run logs spammed with Together failures.
+            const skipMobileTogetherLog = String(request?.path || '').startsWith('/together')
+                && isMobileClientRequest(request);
+            if (!skipMobileTogetherLog) {
+                // Never print cookies, query strings, request bodies, or upstream payloads.
+                pluginLog(status >= 500 ? 'error' : 'warning', `${request.method} ${request.path}: ${message}`);
+            }
             response.status(status).json({ error: message });
         });
     };
@@ -1954,6 +2081,7 @@ export async function init(router) {
     if (
         settings.enableTogetherListen
         && settings.togetherNative?.autoStart
+        && !isMobileServerEnvironment()
     ) {
         ensureNativeService().catch(error => {
             pluginLog('error', `一起听原生服务自动启动失败：${error?.message || 'unknown error'}`);
@@ -2272,6 +2400,7 @@ export async function init(router) {
             userId: account.userId || '',
             charName: account.label,
             togetherEnabled: settings.enableTogetherListen === true,
+            togetherDiagnostics: describeTogetherEnvironment(account),
             accountMode: 'alt',
             activeAccountId: accountId,
             globalActiveAccountId: settings.activeAccountId,
@@ -2689,7 +2818,7 @@ export async function init(router) {
     }));
 
     router.get('/together/status', wrapRoute(async (request, response) => {
-        if (rejectTogetherDisabled(response)) {
+        if (rejectTogetherDisabled(response, request)) {
             return;
         }
         const { accountId, account, cookie } = requestCookieOrThrow(request);
@@ -2727,6 +2856,10 @@ export async function init(router) {
     }));
 
     router.get('/together/native/status', wrapRoute(async (request, response) => {
+        if (isMobileClientRequest(request)) {
+            response.status(403).json({ error: '当前为手机端，设备不支持「一起听」功能，请在电脑端使用' });
+            return;
+        }
         const { account } = getRequestAccount(request);
         const service = nativeBridge.describe();
         if (!service.running) {
@@ -2749,7 +2882,7 @@ export async function init(router) {
     }));
 
     router.get('/together/native/now-playing', wrapRoute(async (request, response) => {
-        if (rejectTogetherDisabled(response)) {
+        if (rejectTogetherDisabled(response, request)) {
             return;
         }
         if (!nativeBridge.describe().running) {
@@ -2795,7 +2928,7 @@ export async function init(router) {
     }));
 
     router.get('/together/room-playlist', wrapRoute(async (request, response) => {
-        if (rejectTogetherDisabled(response)) {
+        if (rejectTogetherDisabled(response, request)) {
             return;
         }
         const { accountId, cookie } = requestCookieOrThrow(request);
@@ -2805,7 +2938,7 @@ export async function init(router) {
     }));
 
     router.post('/together/room-playlist/add', wrapRoute(async (request, response) => {
-        if (rejectTogetherDisabled(response)) {
+        if (rejectTogetherDisabled(response, request)) {
             return;
         }
         const songId = cleanText(request.body?.songId, 80);
@@ -2831,7 +2964,7 @@ export async function init(router) {
     }));
 
     router.post('/together/room-playlist/play', wrapRoute(async (request, response) => {
-        if (rejectTogetherDisabled(response)) {
+        if (rejectTogetherDisabled(response, request)) {
             return;
         }
         const songId = cleanText(request.body?.songId, 80);
@@ -2845,7 +2978,7 @@ export async function init(router) {
     }));
 
     router.post('/together/control', wrapRoute(async (request, response) => {
-        if (rejectTogetherDisabled(response)) {
+        if (rejectTogetherDisabled(response, request)) {
             return;
         }
         const { accountId, cookie } = requestCookieOrThrow(request, { verifyAccountUid: true });
@@ -2906,7 +3039,7 @@ export async function init(router) {
     }));
 
     router.post('/together/create', wrapRoute(async (request, response) => {
-        if (rejectTogetherDisabled(response)) {
+        if (rejectTogetherDisabled(response, request)) {
             return;
         }
         const { accountId, cookie } = requestCookieOrThrow(request, { verifyAccountUid: true });
@@ -2916,7 +3049,7 @@ export async function init(router) {
     }));
 
     router.post('/together/join', wrapRoute(async (request, response) => {
-        if (rejectTogetherDisabled(response)) {
+        if (rejectTogetherDisabled(response, request)) {
             return;
         }
         const { accountId, cookie } = requestCookieOrThrow(request, { verifyAccountUid: true });
@@ -2971,7 +3104,7 @@ export async function init(router) {
     }));
 
     router.get('/together/now-playing', wrapRoute(async (request, response) => {
-        if (rejectTogetherDisabled(response)) {
+        if (rejectTogetherDisabled(response, request)) {
             return;
         }
         const { accountId, cookie } = requestCookieOrThrow(request);
@@ -3049,7 +3182,7 @@ export async function init(router) {
     }));
 
     router.post('/together/leave', wrapRoute(async (request, response) => {
-        if (rejectTogetherDisabled(response)) {
+        if (rejectTogetherDisabled(response, request)) {
             return;
         }
         const { accountId, cookie } = requestCookieOrThrow(request, { verifyAccountUid: true });
@@ -3086,7 +3219,7 @@ export async function init(router) {
     }));
 
     router.post('/together/send-invite-dm', wrapRoute(async (request, response) => {
-        if (rejectTogetherDisabled(response)) {
+        if (rejectTogetherDisabled(response, request)) {
             return;
         }
         const { accountId, account, cookie } = requestCookieOrThrow(request, { verifyAccountUid: true });
@@ -3140,7 +3273,7 @@ export async function init(router) {
     }));
 
     router.get('/together/message-contacts', wrapRoute(async (request, response) => {
-        if (rejectTogetherDisabled(response)) {
+        if (rejectTogetherDisabled(response, request)) {
             return;
         }
         const { account, cookie } = requestCookieOrThrow(request);
@@ -3174,7 +3307,7 @@ export async function init(router) {
     }));
 
     router.get('/together/message-history/:userId', wrapRoute(async (request, response) => {
-        if (rejectTogetherDisabled(response)) {
+        if (rejectTogetherDisabled(response, request)) {
             return;
         }
         const { account, cookie } = requestCookieOrThrow(request);
@@ -3203,7 +3336,7 @@ export async function init(router) {
     }));
 
     router.post('/together/send-message', wrapRoute(async (request, response) => {
-        if (rejectTogetherDisabled(response)) {
+        if (rejectTogetherDisabled(response, request)) {
             return;
         }
         const { accountId, cookie } = requestCookieOrThrow(request, { verifyAccountUid: true });
