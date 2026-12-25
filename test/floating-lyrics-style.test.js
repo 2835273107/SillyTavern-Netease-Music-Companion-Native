@@ -25,6 +25,14 @@ function loadFloatingLyricsStyleModule() {
             normalizeFloatingLyricsStyle,
             effectiveFloatingLyricsColors,
             computeFloatingLyricsCssVars,
+            FLOATING_LYRICS_PRESET_FORMAT,
+            isUserFloatingLyricsPresetId,
+            uniqueFloatingLyricsPresetName,
+            floatingLyricsStyleSnapshot,
+            floatingLyricsStylesMatch,
+            buildFloatingLyricsPresetSwatch,
+            normalizeFloatingLyricsUserPresets,
+            parseImportedFloatingLyricsPresets,
         };`, context);
     return context.api;
 }
@@ -101,4 +109,60 @@ test('computes CSS variables for theme-following frosted mode and pure transpare
     assert.equal(pureComputed.vars['--nmc-fl-size'], '22px');
     assert.equal(pureComputed.vars['--nmc-fl-bar-justify'], 'flex-start');
     assert.match(pureComputed.vars['--nmc-fl-stroke'], /2\.6px/);
+});
+
+test('saves, compares, deduplicates, and imports/exports user floating lyrics presets safely', () => {
+    const api = loadFloatingLyricsStyleModule();
+
+    const savedStyle = api.normalizeFloatingLyricsStyle({
+        preset: 'user-fl-custom01',
+        followThemeColors: false,
+        primaryColor: '#ffe082',
+        subColor: '#cfd8dc',
+        bgColor: '#10141c',
+        bgOpacity: 0,
+        backdropBlur: 0,
+        showBorder: false,
+        fontPreset: 'custom',
+        customFont: '霞鹜文楷; {evil}',
+        fontSize: 21,
+        fontWeight: '600',
+        textAlign: 'center',
+        textEffect: 'stroke',
+        maxWidth: 520,
+    });
+    assert.equal(savedStyle.preset, 'user-fl-custom01');
+    assert.equal(api.isUserFloatingLyricsPresetId(savedStyle.preset), true);
+    assert.equal(savedStyle.customFont, '霞鹜文楷 evil');
+    assert.equal(savedStyle.customFont.includes(';'), false);
+
+    const presets = api.normalizeFloatingLyricsUserPresets([
+        { id: 'user-fl-custom01', name: '古风字幕', style: savedStyle },
+        { id: 'user-fl-custom01', name: '古风字幕', style: { primaryColor: '#ff4d6d', bgColor: '#1a1014', bgOpacity: 85 } },
+    ]);
+    assert.equal(presets.length, 2);
+    assert.notEqual(presets[0].id, presets[1].id);
+    assert.equal(presets[0].name, '古风字幕');
+    assert.equal(presets[1].name, '古风字幕 (2)');
+    assert.equal(api.floatingLyricsStylesMatch(savedStyle, presets[0].style), true);
+    assert.equal(api.floatingLyricsStylesMatch({ ...savedStyle, fontSize: 24 }, presets[0].style), false);
+    assert.match(api.buildFloatingLyricsPresetSwatch(presets[0].style), /#ffe082/);
+    assert.match(api.buildFloatingLyricsPresetSwatch(presets[1].style), /#ff4d6d.*#1a1014/);
+
+    const exportedJson = JSON.stringify({
+        format: api.FLOATING_LYRICS_PRESET_FORMAT,
+        version: 1,
+        presets: presets.map(item => ({ name: item.name, style: item.style })),
+    });
+    const importedResult = api.parseImportedFloatingLyricsPresets(exportedJson, [presets[0]]);
+    assert.equal(importedResult.imported.length, 2);
+    assert.equal(importedResult.presets.length, 3);
+    assert.equal(importedResult.imported[0].name, '古风字幕 (2)');
+    assert.equal(importedResult.imported[1].name, '古风字幕 (2) (2)');
+    assert.equal(importedResult.imported[0].style.fontSize, 21);
+
+    assert.throws(
+        () => api.parseImportedFloatingLyricsPresets(JSON.stringify({ format: 'wrong-format', presets: [] }), []),
+        /不是悬浮歌词美化方案文件/,
+    );
 });

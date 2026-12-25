@@ -817,6 +817,10 @@ const state = {
     togetherNativeStatus: null,
     lastLoggedTogetherIssueKey: '',
     operationMessageFromTogether: false,
+    flPresetEditorMode: '',
+    flPresetEditingId: '',
+    flPresetDeleteConfirmId: '',
+    flPresetDeleteConfirmTimer: null,
 };
 
 function initializeSettings() {
@@ -884,9 +888,20 @@ function initializeSettings() {
             extension_settings[EXTENSION_KEY][posKey] = null;
         }
     }
+    extension_settings[EXTENSION_KEY].floatingLyricsCustomPresets = normalizeFloatingLyricsUserPresets(
+        extension_settings[EXTENSION_KEY].floatingLyricsCustomPresets,
+    );
     extension_settings[EXTENSION_KEY].floatingLyricsStyle = normalizeFloatingLyricsStyle(
         extension_settings[EXTENSION_KEY].floatingLyricsStyle,
     );
+    if (
+        isUserFloatingLyricsPresetId(extension_settings[EXTENSION_KEY].floatingLyricsStyle.preset)
+        && !extension_settings[EXTENSION_KEY].floatingLyricsCustomPresets.some(
+            item => item.id === extension_settings[EXTENSION_KEY].floatingLyricsStyle.preset,
+        )
+    ) {
+        extension_settings[EXTENSION_KEY].floatingLyricsStyle.preset = 'custom';
+    }
     normalizePromptSettings();
 }
 
@@ -1722,6 +1737,7 @@ function setBusy(isBusy, label = '处理中...') {
         updatePlaylistControls();
         updateMessageReplyAvailability();
         renderPlayerProgress();
+        renderFloatingLyricsStyleControls();
     }
 }
 
@@ -3184,10 +3200,69 @@ function clampInt(value, min, max, fallback) {
     return Math.min(max, Math.max(min, Math.round(num)));
 }
 
+const FLOATING_LYRICS_PRESET_FORMAT = 'nmc-floating-lyrics-presets';
+const MAX_FLOATING_LYRICS_USER_PRESETS = 30;
+const FLOATING_LYRICS_STYLE_COMPARE_KEYS = Object.freeze([
+    'followThemeColors',
+    'primaryColor',
+    'subColor',
+    'bgColor',
+    'bgOpacity',
+    'backdropBlur',
+    'showBorder',
+    'fontPreset',
+    'customFont',
+    'fontSize',
+    'fontWeight',
+    'textAlign',
+    'textEffect',
+    'maxWidth',
+]);
+
+function isUserFloatingLyricsPresetId(value) {
+    return typeof value === 'string' && /^user-fl-[a-z0-9_-]{1,36}$/i.test(value);
+}
+
+function generateFloatingLyricsPresetId() {
+    return `user-fl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function sanitizeFloatingLyricsPresetName(value, fallback = '我的方案') {
+    const cleaned = String(value ?? '')
+        .replace(/[\u0000-\u001f\u007f]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 24);
+    return cleaned || fallback;
+}
+
+function uniqueFloatingLyricsPresetName(rawName, existingPresets = [], excludeId = '') {
+    const used = new Set(
+        (Array.isArray(existingPresets) ? existingPresets : [])
+            .filter(item => item && item.id !== excludeId)
+            .map(item => String(item.name || '').trim()),
+    );
+    const base = sanitizeFloatingLyricsPresetName(rawName);
+    if (!used.has(base)) {
+        return base;
+    }
+    let suffix = 2;
+    while (suffix < 200) {
+        const candidate = `${base.slice(0, 19)} (${suffix})`;
+        if (!used.has(candidate)) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+    return `${base.slice(0, 18)}-${Date.now().toString(36).slice(-4)}`;
+}
+
 function normalizeFloatingLyricsStyle(raw) {
     const src = raw && typeof raw === 'object' ? raw : {};
     const validPresetIds = new Set([...FLOATING_LYRICS_STYLE_PRESETS.map(item => item.id), 'custom']);
-    const preset = validPresetIds.has(src.preset) ? src.preset : DEFAULT_FLOATING_LYRICS_STYLE.preset;
+    const preset = validPresetIds.has(src.preset) || isUserFloatingLyricsPresetId(src.preset)
+        ? src.preset
+        : DEFAULT_FLOATING_LYRICS_STYLE.preset;
     const followThemeColors = typeof src.followThemeColors === 'boolean'
         ? src.followThemeColors
         : preset === 'auto';
@@ -3220,6 +3295,119 @@ function normalizeFloatingLyricsStyle(raw) {
         textEffect,
         maxWidth: clampInt(src.maxWidth, 280, 760, DEFAULT_FLOATING_LYRICS_STYLE.maxWidth),
     };
+}
+
+function floatingLyricsStyleSnapshot(rawStyle) {
+    const normalized = normalizeFloatingLyricsStyle(rawStyle);
+    const snapshot = {};
+    for (const key of FLOATING_LYRICS_STYLE_COMPARE_KEYS) {
+        snapshot[key] = normalized[key];
+    }
+    return snapshot;
+}
+
+function floatingLyricsStylesMatch(left, right) {
+    const a = floatingLyricsStyleSnapshot(left);
+    const b = floatingLyricsStyleSnapshot(right);
+    return FLOATING_LYRICS_STYLE_COMPARE_KEYS.every(key => a[key] === b[key]);
+}
+
+function buildFloatingLyricsPresetSwatch(rawStyle) {
+    const style = normalizeFloatingLyricsStyle(rawStyle);
+    if (style.followThemeColors) {
+        return 'linear-gradient(135deg, #ffffff 0%, #2c2c34 100%)';
+    }
+    if (style.bgOpacity <= 5) {
+        return `linear-gradient(135deg, ${style.primaryColor} 0%, ${style.subColor} 58%, rgba(148, 163, 184, 0.35) 100%)`;
+    }
+    return `linear-gradient(135deg, ${style.primaryColor} 0%, ${style.bgColor} 100%)`;
+}
+
+function normalizeFloatingLyricsUserPresets(rawList) {
+    if (!Array.isArray(rawList)) {
+        return [];
+    }
+    const normalized = [];
+    const seenIds = new Set();
+    for (const raw of rawList) {
+        if (!raw || typeof raw !== 'object') {
+            continue;
+        }
+        if (normalized.length >= MAX_FLOATING_LYRICS_USER_PRESETS) {
+            break;
+        }
+        const id = isUserFloatingLyricsPresetId(raw.id) && !seenIds.has(raw.id)
+            ? raw.id
+            : generateFloatingLyricsPresetId();
+        seenIds.add(id);
+        const name = uniqueFloatingLyricsPresetName(raw.name || '我的方案', normalized);
+        const styleSource = raw.style && typeof raw.style === 'object' ? raw.style : raw;
+        normalized.push({
+            id,
+            name,
+            style: floatingLyricsStyleSnapshot({
+                ...styleSource,
+                followThemeColors: typeof styleSource.followThemeColors === 'boolean'
+                    ? styleSource.followThemeColors
+                    : false,
+            }),
+        });
+    }
+    return normalized;
+}
+
+function parseImportedFloatingLyricsPresets(text, existingPresets = []) {
+    let data;
+    try {
+        data = JSON.parse(String(text || ''));
+    } catch {
+        throw new Error('文件不是有效的 JSON');
+    }
+    if (data?.format && data.format !== FLOATING_LYRICS_PRESET_FORMAT) {
+        throw new Error('这不是悬浮歌词美化方案文件');
+    }
+    const rawItems = Array.isArray(data)
+        ? data
+        : Array.isArray(data?.presets)
+            ? data.presets
+            : data?.style || data?.primaryColor
+                ? [data]
+                : [];
+    if (!rawItems.length) {
+        throw new Error('文件中没有可导入的歌词美化方案');
+    }
+    const combined = [...normalizeFloatingLyricsUserPresets(existingPresets)];
+    const imported = [];
+    for (const item of rawItems) {
+        if (!item || typeof item !== 'object') {
+            continue;
+        }
+        if (combined.length >= MAX_FLOATING_LYRICS_USER_PRESETS) {
+            break;
+        }
+        let id = generateFloatingLyricsPresetId();
+        while (combined.some(entry => entry.id === id)) {
+            id = generateFloatingLyricsPresetId();
+        }
+        const name = uniqueFloatingLyricsPresetName(item.name || '导入方案', combined);
+        const styleSource = item.style && typeof item.style === 'object' ? item.style : item;
+        const entry = {
+            id,
+            name,
+            style: floatingLyricsStyleSnapshot({
+                ...styleSource,
+                followThemeColors: typeof styleSource.followThemeColors === 'boolean'
+                    ? styleSource.followThemeColors
+                    : false,
+            }),
+        };
+        combined.push(entry);
+        imported.push(entry);
+    }
+    if (!imported.length) {
+        throw new Error(`最多只能保存 ${MAX_FLOATING_LYRICS_USER_PRESETS} 套自定义方案，请先删除旧方案后再导入`);
+    }
+    return { presets: combined, imported };
 }
 
 function effectiveFloatingLyricsColors(style, uiTheme = 'light') {
@@ -3325,11 +3513,30 @@ function computeFloatingLyricsCssVars(rawStyle, uiTheme = 'light') {
     };
 }
 
+function currentFloatingLyricsUserPresets() {
+    extension_settings[EXTENSION_KEY] ||= {};
+    if (!Array.isArray(extension_settings[EXTENSION_KEY].floatingLyricsCustomPresets)) {
+        extension_settings[EXTENSION_KEY].floatingLyricsCustomPresets = [];
+    }
+    return extension_settings[EXTENSION_KEY].floatingLyricsCustomPresets;
+}
+
+function findUserFloatingLyricsPreset(presetId) {
+    if (!isUserFloatingLyricsPresetId(presetId)) {
+        return null;
+    }
+    return currentFloatingLyricsUserPresets().find(item => item.id === presetId) || null;
+}
+
 function currentFloatingLyricsStyle() {
     extension_settings[EXTENSION_KEY] ||= {};
-    extension_settings[EXTENSION_KEY].floatingLyricsStyle = normalizeFloatingLyricsStyle(
+    const normalized = normalizeFloatingLyricsStyle(
         extension_settings[EXTENSION_KEY].floatingLyricsStyle,
     );
+    if (isUserFloatingLyricsPresetId(normalized.preset) && !findUserFloatingLyricsPreset(normalized.preset)) {
+        normalized.preset = 'custom';
+    }
+    extension_settings[EXTENSION_KEY].floatingLyricsStyle = normalized;
     return extension_settings[EXTENSION_KEY].floatingLyricsStyle;
 }
 
@@ -3360,6 +3567,14 @@ function applyFloatingLyricsStyle() {
     }
 }
 
+function clearFloatingLyricsDeleteConfirm() {
+    state.flPresetDeleteConfirmId = '';
+    if (state.flPresetDeleteConfirmTimer) {
+        window.clearTimeout(state.flPresetDeleteConfirmTimer);
+        state.flPresetDeleteConfirmTimer = null;
+    }
+}
+
 function renderFloatingLyricsPresets() {
     const container = element('nmcnativeFlPresets');
     if (!container || container.children.length) {
@@ -3377,9 +3592,12 @@ function renderFloatingLyricsPresets() {
         dot.style.background = preset.swatch;
         dot.setAttribute('aria-hidden', 'true');
         const text = document.createElement('span');
+        text.className = 'nmcnative-fl-preset-chip-text';
         text.textContent = preset.label;
         btn.append(dot, text);
         btn.addEventListener('click', () => {
+            clearFloatingLyricsDeleteConfirm();
+            closeFloatingLyricsPresetNameEditor();
             const current = currentFloatingLyricsStyle();
             const nextPatch = {
                 ...preset.patch,
@@ -3394,8 +3612,56 @@ function renderFloatingLyricsPresets() {
     }
 }
 
+function renderFloatingLyricsUserPresets() {
+    const container = element('nmcnativeFlUserPresets');
+    const emptyHint = element('nmcnativeFlUserEmpty');
+    const exportBtn = element('nmcnativeFlExportPresets');
+    if (!container) {
+        return;
+    }
+    const userPresets = currentFloatingLyricsUserPresets();
+    const activePresetId = currentFloatingLyricsStyle().preset;
+    container.replaceChildren();
+    container.hidden = userPresets.length === 0;
+    if (emptyHint) {
+        emptyHint.hidden = userPresets.length > 0;
+    }
+    if (exportBtn) {
+        exportBtn.hidden = userPresets.length === 0;
+    }
+    for (const preset of userPresets) {
+        const active = preset.id === activePresetId;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'nmcnative-fl-preset-chip';
+        btn.classList.toggle('active', active);
+        btn.dataset.flUserPreset = preset.id;
+        btn.setAttribute('role', 'radio');
+        btn.setAttribute('aria-checked', String(active));
+        btn.title = `切换到我的方案：${preset.name}`;
+        const dot = document.createElement('span');
+        dot.className = 'nmcnative-fl-preset-dot';
+        dot.style.background = buildFloatingLyricsPresetSwatch(preset.style);
+        dot.setAttribute('aria-hidden', 'true');
+        const text = document.createElement('span');
+        text.className = 'nmcnative-fl-preset-chip-text';
+        text.textContent = preset.name;
+        btn.append(dot, text);
+        btn.addEventListener('click', () => {
+            clearFloatingLyricsDeleteConfirm();
+            closeFloatingLyricsPresetNameEditor();
+            updateFloatingLyricsStyle({
+                ...preset.style,
+                preset: preset.id,
+            });
+        });
+        container.append(btn);
+    }
+}
+
 function renderFloatingLyricsStyleControls() {
     renderFloatingLyricsPresets();
+    renderFloatingLyricsUserPresets();
     const style = currentFloatingLyricsStyle();
     const uiTheme = extension_settings[EXTENSION_KEY]?.uiTheme === 'dark' ? 'dark' : 'light';
     const colors = effectiveFloatingLyricsColors(style, uiTheme);
@@ -3405,6 +3671,37 @@ function renderFloatingLyricsStyleControls() {
         btn.classList.toggle('active', active);
         btn.setAttribute('aria-checked', String(active));
     });
+
+    const activeUserPreset = findUserFloatingLyricsPreset(style.preset);
+    const userActions = element('nmcnativeFlUserActions');
+    const userState = element('nmcnativeFlUserState');
+    const updateBtn = element('nmcnativeFlUserUpdate');
+    const deleteBtn = element('nmcnativeFlUserDelete');
+    if (userActions) {
+        if (activeUserPreset) {
+            const modified = !floatingLyricsStylesMatch(style, activeUserPreset.style);
+            userActions.hidden = false;
+            if (userState) {
+                userState.textContent = modified
+                    ? `「${activeUserPreset.name}」有未保存的改动`
+                    : `当前方案：${activeUserPreset.name}`;
+                userState.dataset.modified = String(modified);
+            }
+            if (updateBtn) {
+                updateBtn.hidden = !modified;
+            }
+            if (deleteBtn) {
+                const confirming = state.flPresetDeleteConfirmId === activeUserPreset.id;
+                deleteBtn.textContent = confirming ? '再点确认删除' : '删除';
+                deleteBtn.dataset.confirming = String(confirming);
+            }
+        } else {
+            userActions.hidden = true;
+            if (state.flPresetDeleteConfirmId) {
+                clearFloatingLyricsDeleteConfirm();
+            }
+        }
+    }
 
     const quickBox = element('nmcnativeFloatingLyricsQuick');
     if (quickBox) {
@@ -3492,8 +3789,10 @@ function renderFloatingLyricsStyleControls() {
 
 function updateFloatingLyricsStyle(patch = {}, { markCustom = false, resetAll = false } = {}) {
     const base = resetAll ? { ...DEFAULT_FLOATING_LYRICS_STYLE } : currentFloatingLyricsStyle();
+    const activeUserPreset = resetAll ? null : findUserFloatingLyricsPreset(base.preset);
     const uiTheme = extension_settings[EXTENSION_KEY]?.uiTheme === 'dark' ? 'dark' : 'light';
-    const seedColors = base.followThemeColors && markCustom
+    const touchesColor = 'primaryColor' in patch || 'subColor' in patch || 'bgColor' in patch;
+    const seedColors = base.followThemeColors && (markCustom || touchesColor)
         ? effectiveFloatingLyricsColors(base, uiTheme)
         : {};
     const merged = {
@@ -3501,9 +3800,9 @@ function updateFloatingLyricsStyle(patch = {}, { markCustom = false, resetAll = 
         ...seedColors,
         ...patch,
     };
-    if (markCustom) {
-        merged.preset = 'custom';
-        if ('primaryColor' in patch || 'subColor' in patch || 'bgColor' in patch) {
+    if (markCustom && !('preset' in patch)) {
+        merged.preset = activeUserPreset ? activeUserPreset.id : 'custom';
+        if (touchesColor) {
             merged.followThemeColors = false;
         }
     }
@@ -3511,6 +3810,197 @@ function updateFloatingLyricsStyle(patch = {}, { markCustom = false, resetAll = 
     saveSettingsDebounced();
     applyFloatingLyricsStyle();
     renderFloatingLyricsStyleControls();
+}
+
+function suggestedNewFloatingLyricsPresetName() {
+    const existing = currentFloatingLyricsUserPresets();
+    return uniqueFloatingLyricsPresetName(`我的方案 ${existing.length + 1}`, existing);
+}
+
+function openFloatingLyricsPresetNameEditor(mode = 'create', presetId = '') {
+    const editor = element('nmcnativeFlNameEditor');
+    const input = element('nmcnativeFlNameInput');
+    const confirmBtn = element('nmcnativeFlNameConfirm');
+    if (!editor || !input) {
+        return;
+    }
+    clearFloatingLyricsDeleteConfirm();
+    state.flPresetEditorMode = mode;
+    state.flPresetEditingId = presetId;
+    if (mode === 'rename') {
+        const target = findUserFloatingLyricsPreset(presetId);
+        if (!target) {
+            return;
+        }
+        input.value = target.name;
+        if (confirmBtn) {
+            confirmBtn.textContent = '改名';
+        }
+    } else {
+        input.value = suggestedNewFloatingLyricsPresetName();
+        if (confirmBtn) {
+            confirmBtn.textContent = '保存';
+        }
+    }
+    editor.hidden = false;
+    input.focus();
+    input.select();
+}
+
+function closeFloatingLyricsPresetNameEditor() {
+    state.flPresetEditorMode = '';
+    state.flPresetEditingId = '';
+    const editor = element('nmcnativeFlNameEditor');
+    if (editor) {
+        editor.hidden = true;
+    }
+}
+
+function saveCurrentAsUserFloatingLyricsPreset(rawName) {
+    const userPresets = currentFloatingLyricsUserPresets();
+    if (userPresets.length >= MAX_FLOATING_LYRICS_USER_PRESETS) {
+        setMessage(`最多可保存 ${MAX_FLOATING_LYRICS_USER_PRESETS} 套歌词美化方案，请先删除不常用的方案。`, 'warning');
+        return null;
+    }
+    const style = currentFloatingLyricsStyle();
+    const uiTheme = extension_settings[EXTENSION_KEY]?.uiTheme === 'dark' ? 'dark' : 'light';
+    const resolvedColors = style.followThemeColors
+        ? effectiveFloatingLyricsColors(style, uiTheme)
+        : {};
+    let id = generateFloatingLyricsPresetId();
+    while (userPresets.some(item => item.id === id)) {
+        id = generateFloatingLyricsPresetId();
+    }
+    const name = uniqueFloatingLyricsPresetName(
+        rawName || suggestedNewFloatingLyricsPresetName(),
+        userPresets,
+    );
+    const snapshot = floatingLyricsStyleSnapshot({
+        ...style,
+        ...resolvedColors,
+    });
+    const entry = { id, name, style: snapshot };
+    userPresets.push(entry);
+    extension_settings[EXTENSION_KEY].floatingLyricsStyle = normalizeFloatingLyricsStyle({
+        ...snapshot,
+        preset: id,
+    });
+    saveSettingsDebounced();
+    applyFloatingLyricsStyle();
+    renderFloatingLyricsStyleControls();
+    globalThis.toastr?.success?.(`已保存歌词方案「${name}」`);
+    return entry;
+}
+
+function overwriteActiveUserFloatingLyricsPreset() {
+    const style = currentFloatingLyricsStyle();
+    const target = findUserFloatingLyricsPreset(style.preset);
+    if (!target) {
+        return;
+    }
+    target.style = floatingLyricsStyleSnapshot(style);
+    saveSettingsDebounced();
+    renderFloatingLyricsStyleControls();
+    globalThis.toastr?.success?.(`已更新歌词方案「${target.name}」`);
+}
+
+function renameUserFloatingLyricsPreset(presetId, rawName) {
+    const target = findUserFloatingLyricsPreset(presetId);
+    if (!target) {
+        return;
+    }
+    const nextName = uniqueFloatingLyricsPresetName(
+        rawName || target.name,
+        currentFloatingLyricsUserPresets(),
+        target.id,
+    );
+    target.name = nextName;
+    saveSettingsDebounced();
+    renderFloatingLyricsStyleControls();
+    globalThis.toastr?.success?.(`方案已重命名为「${nextName}」`);
+}
+
+function submitFloatingLyricsPresetNameEditor() {
+    const input = element('nmcnativeFlNameInput');
+    const rawName = input?.value.trim() || '';
+    const mode = state.flPresetEditorMode;
+    const targetId = state.flPresetEditingId;
+    closeFloatingLyricsPresetNameEditor();
+    if (mode === 'rename' && targetId) {
+        renameUserFloatingLyricsPreset(targetId, rawName);
+    } else {
+        saveCurrentAsUserFloatingLyricsPreset(rawName);
+    }
+}
+
+function handleDeleteActiveUserFloatingLyricsPreset() {
+    const style = currentFloatingLyricsStyle();
+    const target = findUserFloatingLyricsPreset(style.preset);
+    if (!target) {
+        return;
+    }
+    if (state.flPresetDeleteConfirmId !== target.id) {
+        clearFloatingLyricsDeleteConfirm();
+        state.flPresetDeleteConfirmId = target.id;
+        renderFloatingLyricsStyleControls();
+        state.flPresetDeleteConfirmTimer = window.setTimeout(() => {
+            state.flPresetDeleteConfirmId = '';
+            state.flPresetDeleteConfirmTimer = null;
+            renderFloatingLyricsStyleControls();
+        }, 3200);
+        return;
+    }
+    const removedName = target.name;
+    clearFloatingLyricsDeleteConfirm();
+    closeFloatingLyricsPresetNameEditor();
+    extension_settings[EXTENSION_KEY].floatingLyricsCustomPresets = currentFloatingLyricsUserPresets()
+        .filter(item => item.id !== target.id);
+    extension_settings[EXTENSION_KEY].floatingLyricsStyle = normalizeFloatingLyricsStyle({
+        ...style,
+        preset: 'custom',
+    });
+    saveSettingsDebounced();
+    renderFloatingLyricsStyleControls();
+    globalThis.toastr?.info?.(`已删除歌词方案「${removedName}」`);
+}
+
+function exportUserFloatingLyricsPresets() {
+    const presets = currentFloatingLyricsUserPresets();
+    if (!presets.length) {
+        return;
+    }
+    downloadJson('网易云悬浮歌词美化方案.json', {
+        format: FLOATING_LYRICS_PRESET_FORMAT,
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        presets: presets.map(item => ({
+            name: item.name,
+            style: floatingLyricsStyleSnapshot(item.style),
+        })),
+    });
+}
+
+async function importUserFloatingLyricsPresetsFromFile(file) {
+    if (!file) {
+        return;
+    }
+    const text = await file.text();
+    const { presets, imported } = parseImportedFloatingLyricsPresets(
+        text,
+        currentFloatingLyricsUserPresets(),
+    );
+    extension_settings[EXTENSION_KEY].floatingLyricsCustomPresets = presets;
+    const latest = imported[imported.length - 1];
+    if (latest) {
+        extension_settings[EXTENSION_KEY].floatingLyricsStyle = normalizeFloatingLyricsStyle({
+            ...latest.style,
+            preset: latest.id,
+        });
+    }
+    saveSettingsDebounced();
+    applyFloatingLyricsStyle();
+    renderFloatingLyricsStyleControls();
+    globalThis.toastr?.success?.(`已导入 ${imported.length} 套歌词美化方案`);
 }
 
 function openFloatingLyricsStylePanel() {
@@ -3541,7 +4031,60 @@ function bindFloatingLyricsStyleEvents() {
         resetFloatingLyricsPosition({ notify: true });
     });
     element('nmcnativeFlReset')?.addEventListener('click', () => {
+        clearFloatingLyricsDeleteConfirm();
+        closeFloatingLyricsPresetNameEditor();
         updateFloatingLyricsStyle({}, { resetAll: true });
+    });
+    element('nmcnativeFlSaveNewBtn')?.addEventListener('click', () => {
+        if (state.flPresetEditorMode === 'create' && !element('nmcnativeFlNameEditor')?.hidden) {
+            closeFloatingLyricsPresetNameEditor();
+            return;
+        }
+        openFloatingLyricsPresetNameEditor('create');
+    });
+    element('nmcnativeFlNameConfirm')?.addEventListener('click', () => {
+        submitFloatingLyricsPresetNameEditor();
+    });
+    element('nmcnativeFlNameCancel')?.addEventListener('click', () => {
+        closeFloatingLyricsPresetNameEditor();
+    });
+    element('nmcnativeFlNameInput')?.addEventListener('keydown', event => {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            submitFloatingLyricsPresetNameEditor();
+        } else if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            closeFloatingLyricsPresetNameEditor();
+        }
+    });
+    element('nmcnativeFlUserUpdate')?.addEventListener('click', () => {
+        overwriteActiveUserFloatingLyricsPreset();
+    });
+    element('nmcnativeFlUserRename')?.addEventListener('click', () => {
+        const active = findUserFloatingLyricsPreset(currentFloatingLyricsStyle().preset);
+        if (active) {
+            openFloatingLyricsPresetNameEditor('rename', active.id);
+        }
+    });
+    element('nmcnativeFlUserDelete')?.addEventListener('click', () => {
+        handleDeleteActiveUserFloatingLyricsPreset();
+    });
+    element('nmcnativeFlExportPresets')?.addEventListener('click', () => {
+        exportUserFloatingLyricsPresets();
+    });
+    element('nmcnativeFlImportPresets')?.addEventListener('click', () => {
+        element('nmcnativeFlImportFile')?.click();
+    });
+    element('nmcnativeFlImportFile')?.addEventListener('change', event => {
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        if (!file) {
+            return;
+        }
+        void importUserFloatingLyricsPresetsFromFile(file).catch(error => {
+            setMessage(error?.message || '导入歌词美化方案失败', 'error');
+        });
     });
 
     const bindColorPair = (pickerId, hexId, key) => {
@@ -3576,25 +4119,25 @@ function bindFloatingLyricsStyleEvents() {
         updateFloatingLyricsStyle({ showBorder: event.target.checked }, { markCustom: true });
     });
     element('nmcnativeFlFontPreset')?.addEventListener('change', event => {
-        updateFloatingLyricsStyle({ fontPreset: event.target.value });
+        updateFloatingLyricsStyle({ fontPreset: event.target.value }, { markCustom: true });
     });
     element('nmcnativeFlCustomFont')?.addEventListener('input', event => {
-        updateFloatingLyricsStyle({ customFont: event.target.value, fontPreset: 'custom' });
+        updateFloatingLyricsStyle({ customFont: event.target.value, fontPreset: 'custom' }, { markCustom: true });
     });
     element('nmcnativeFlTextEffect')?.addEventListener('change', event => {
         updateFloatingLyricsStyle({ textEffect: event.target.value }, { markCustom: true });
     });
     element('nmcnativeFlFontWeight')?.addEventListener('change', event => {
-        updateFloatingLyricsStyle({ fontWeight: event.target.value });
+        updateFloatingLyricsStyle({ fontWeight: event.target.value }, { markCustom: true });
     });
     element('nmcnativeFlTextAlign')?.addEventListener('change', event => {
-        updateFloatingLyricsStyle({ textAlign: event.target.value });
+        updateFloatingLyricsStyle({ textAlign: event.target.value }, { markCustom: true });
     });
     element('nmcnativeFlFontSize')?.addEventListener('input', event => {
-        updateFloatingLyricsStyle({ fontSize: Number(event.target.value) });
+        updateFloatingLyricsStyle({ fontSize: Number(event.target.value) }, { markCustom: true });
     });
     element('nmcnativeFlMaxWidth')?.addEventListener('input', event => {
-        updateFloatingLyricsStyle({ maxWidth: Number(event.target.value) });
+        updateFloatingLyricsStyle({ maxWidth: Number(event.target.value) }, { markCustom: true });
     });
 }
 
@@ -9993,6 +10536,107 @@ function injectStyles() {
             border: 1px solid rgba(128, 128, 138, .35);
             flex-shrink: 0;
         }
+        .nmcnative-app-core .nmcnative-fl-preset-chip-text {
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .nmcnative-app-core .nmcnative-fl-row-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+        .nmcnative-app-core .nmcnative-fl-head-links {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            flex-shrink: 0;
+        }
+        .nmcnative-app-core .nmcnative-fl-mini-link {
+            min-height: 24px !important;
+            padding: 0 7px !important;
+            font-size: .71rem !important;
+        }
+        .nmcnative-app-core .nmcnative-fl-save-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            background: var(--nmc-rose-soft) !important;
+            color: var(--nmc-rose) !important;
+            font-weight: 600 !important;
+        }
+        .nmcnative-app-core .nmcnative-fl-save-pill:hover:not(:disabled) {
+            background: var(--nmc-rose) !important;
+            color: #ffffff !important;
+        }
+        .nmcnative-app-core .nmcnative-fl-name-editor {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 8px;
+            border-radius: 12px;
+            background: var(--nmc-subtle);
+            border: 1px solid var(--nmc-hairline-strong);
+        }
+        .nmcnative-app-core .nmcnative-fl-name-editor[hidden],
+        .nmcnative-app-core .nmcnative-fl-user-actions[hidden],
+        .nmcnative-app-core .nmcnative-fl-presets[hidden],
+        .nmcnative-app-core .nmcnative-fl-user-empty[hidden] {
+            display: none !important;
+        }
+        .nmcnative-app-core .nmcnative-fl-name-editor input[type="text"] {
+            flex: 1;
+            min-width: 0;
+            min-height: 28px;
+            height: 28px;
+            padding: 3px 9px;
+            border-radius: 8px;
+            font-size: .75rem;
+        }
+        .nmcnative-app-core .nmcnative-fl-user-empty {
+            margin: 0;
+            padding: 8px 10px;
+            border-radius: 10px;
+            background: var(--nmc-subtle);
+            color: var(--nmc-muted);
+            font-size: .72rem;
+            line-height: 1.45;
+        }
+        .nmcnative-app-core .nmcnative-fl-user-actions {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            padding: 6px 9px;
+            border-radius: 11px;
+            background: var(--nmc-subtle);
+        }
+        .nmcnative-app-core .nmcnative-fl-user-state {
+            font-size: .71rem;
+            color: var(--nmc-sub);
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .nmcnative-app-core .nmcnative-fl-user-state[data-modified="true"] {
+            color: var(--nmc-rose);
+            font-weight: 600;
+        }
+        .nmcnative-app-core .nmcnative-fl-user-btns {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            margin-left: auto;
+        }
+        .nmcnative-app-core #nmcnativeFlUserDelete[data-confirming="true"] {
+            background: rgba(255, 59, 48, .16) !important;
+            color: var(--nmc-danger) !important;
+            font-weight: 700;
+        }
         .nmcnative-app-core .nmcnative-fl-color-grid {
             display: grid;
             grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -10905,6 +11549,33 @@ function panelHtml() {
                                         <div class="nmcnative-fl-block">
                                             <span class="nmcnative-fl-label">一键风格</span>
                                             <div id="nmcnativeFlPresets" class="nmcnative-fl-presets" role="radiogroup" aria-label="悬浮歌词风格预设"></div>
+                                        </div>
+
+                                        <div class="nmcnative-fl-block nmcnative-fl-user-block">
+                                            <div class="nmcnative-fl-row-head">
+                                                <span class="nmcnative-fl-label">我的方案</span>
+                                                <div class="nmcnative-fl-head-links">
+                                                    <button id="nmcnativeFlImportPresets" class="nmcnative-link-btn nmcnative-fl-mini-link" type="button" title="从 JSON 文件导入歌词美化方案">导入</button>
+                                                    <button id="nmcnativeFlExportPresets" class="nmcnative-link-btn nmcnative-fl-mini-link" type="button" title="导出已保存的歌词美化方案" hidden>导出</button>
+                                                    <button id="nmcnativeFlSaveNewBtn" class="nmcnative-btn-mini nmcnative-fl-save-pill" type="button"><i class="fa-solid fa-plus" aria-hidden="true"></i><span>保存当前</span></button>
+                                                </div>
+                                            </div>
+                                            <div id="nmcnativeFlNameEditor" class="nmcnative-fl-name-editor" hidden>
+                                                <input id="nmcnativeFlNameInput" type="text" maxlength="24" spellcheck="false" placeholder="输入方案名称..." aria-label="歌词美化方案名称">
+                                                <button id="nmcnativeFlNameConfirm" class="nmcnative-btn-mini nmcnative-btn-ink" type="button">保存</button>
+                                                <button id="nmcnativeFlNameCancel" class="nmcnative-btn-mini" type="button">取消</button>
+                                            </div>
+                                            <div id="nmcnativeFlUserPresets" class="nmcnative-fl-presets" role="radiogroup" aria-label="用户保存的歌词美化方案" hidden></div>
+                                            <p id="nmcnativeFlUserEmpty" class="nmcnative-fl-user-empty">调好颜色、透明度或字体后，点右上角「+ 保存当前」即可存为自己的方案</p>
+                                            <div id="nmcnativeFlUserActions" class="nmcnative-fl-user-actions" hidden>
+                                                <span id="nmcnativeFlUserState" class="nmcnative-fl-user-state"></span>
+                                                <div class="nmcnative-fl-user-btns">
+                                                    <button id="nmcnativeFlUserUpdate" class="nmcnative-btn-mini nmcnative-btn-ink" type="button" hidden>覆盖保存</button>
+                                                    <button id="nmcnativeFlUserRename" class="nmcnative-btn-mini" type="button">重命名</button>
+                                                    <button id="nmcnativeFlUserDelete" class="nmcnative-btn-mini nmcnative-text-danger" type="button">删除</button>
+                                                </div>
+                                            </div>
+                                            <input id="nmcnativeFlImportFile" type="file" accept=".json,application/json" hidden>
                                         </div>
 
                                         <div class="nmcnative-fl-block">
