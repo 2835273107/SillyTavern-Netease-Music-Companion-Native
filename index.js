@@ -10438,9 +10438,26 @@ function injectStyles() {
             60% { transform: scale(1.18); }
             100% { transform: scale(1); }
         }
+        .nmcnative-app-core #nmcnativePlayerShuffle {
+            position: relative;
+        }
         .nmcnative-app-core #nmcnativePlayerShuffle[aria-pressed="true"] {
-            background: var(--nmc-rose-soft) !important;
+            background: transparent !important;
             color: var(--nmc-rose);
+        }
+        .nmcnative-app-core #nmcnativePlayerShuffle[aria-pressed="true"]:hover {
+            background: var(--nmc-fill) !important;
+        }
+        .nmcnative-app-core #nmcnativePlayerShuffle[aria-pressed="true"]::after {
+            content: '';
+            position: absolute;
+            left: 50%;
+            bottom: 1px;
+            width: 3px;
+            height: 3px;
+            margin-left: -1.5px;
+            border-radius: 50%;
+            background: currentColor;
         }
         .nmcnative-app-core .nmcnative-playlist-mark.is-daily {
             background: linear-gradient(145deg, #ff8a65 0%, #fa233b 100%);
@@ -13180,7 +13197,7 @@ function panelHtml() {
                                     <div class="nmcnative-transport-aux is-left">
                                         <button id="nmcnativeLyricTranslationToggle" class="nmcnative-mini-toggle" type="button" aria-pressed="true" title="显示外语歌词翻译">译</button>
                                         <button id="nmcnativeFloatingLyricsToggle" class="nmcnative-mini-toggle" type="button" aria-pressed="false" title="在聊天界面显示悬浮歌词">词</button>
-                                        <button id="nmcnativePlayerShuffle" class="nmcnative-mini-toggle" type="button" aria-pressed="false" title="随机播放" aria-label="开启随机播放"><i class="fa-solid fa-shuffle" aria-hidden="true"></i></button>
+                                        <button id="nmcnativePlayerShuffle" class="nmcnative-mini-toggle" type="button" aria-pressed="false" title="随机播放" aria-label="开启随机播放"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 14 4 4-4 4"/><path d="m18 2 4 4-4 4"/><path d="M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22"/><path d="M2 6h1.9c1.5 0 2.9.9 3.6 2.2"/><path d="M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8"/></svg></button>
                                         <button id="nmcnativeFloatingLyricsLockToggle" class="nmcnative-mini-toggle" type="button" aria-pressed="false" title="锁定悬浮歌词位置" hidden><i class="fa-solid fa-lock-open" aria-hidden="true"></i></button>
                                     </div>
                                     <div class="nmcnative-transport">
