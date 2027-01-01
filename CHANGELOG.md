@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.0
+
+- **Dedicated Discover Tab & Daily Recommendation Hero (`发现` & `每日推荐`)**: Promoted Discover to a primary bottom navigation tab with a NetEase-style Daily Recommendation hero banner (calendar badge, one-click Play / Shuffle / Tracklist preview) and a full-height playlist plaza supporting personalized recommendations, official charts (`排行榜`), category tags, and playlist keyword search.
+- **Play Modes, Tracklist Quick Actions & Like (`我喜欢的音乐`)**: Added a three-way playback mode cycle (`列表循环` → `单曲循环` → `随机播放`, with history-aware Previous in shuffle mode and `播放全部 / 随机播放` headers in tracklists), a left-aligned heart button that syncs with NetEase `/likelist` and `/like` under `expectedAccountUid` + `accountEpoch` guards, and a compact diagonal `词 / 译` three-state desktop lyrics button (`关闭` → `只显示歌词` → `歌词 + 翻译`).
+- **Prompts Consolidated into Settings**: Moved `提示词` into the `设置` tab's segmented sub-navigation (`账号 / 皮肤 / 歌词 / 提示词`) to keep the bottom bar clean at 5 primary tabs (`播放 · 发现 · 挑歌 · 一起听 · 设置`).
+- **One-Line Mobile / Termux Install, Update & Doctor Script (`mobile-update.sh`)**: Added an idempotent Termux/Linux installer and `--doctor` diagnostic tool that auto-locates SillyTavern, deduplicates conflicting extension/plugin copies while backing up `config.json`, enables `enableServerPlugins: true`, and preserves `netease-api-runtime` dependencies.
+
 ## 2.0.3
 
 - **Mobile Floating Ball & Lyrics Visibility Fix**: On mobile SillyTavern (`body { position: fixed }` plus `html` transform), the root element collapses to 0px height and bottom-anchored fixed overlays were pushed off-screen. The floating capsule and floating lyrics are now anchored from the top with `100dvh` + safe-area insets, placed above the chat input on narrow screens without overlapping, and the floating window uses `dvh` max height.
