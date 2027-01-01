@@ -8,6 +8,15 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const frontend = fs.readFileSync(path.join(root, 'index.js'), 'utf8');
 const backend = fs.readFileSync(path.join(root, 'plugin', 'index.js'), 'utf8');
 
+test('backend exposes discover routes', () => {
+    for (const route of ['/discover/categories', '/discover/playlists']) {
+        assert.ok(backend.includes(`router.get('${route}'`), route);
+    }
+    for (const upstream of ['/recommend/resource', '/personalized', '/toplist', '/top/playlist', '/cloudsearch', '/playlist/hot']) {
+        assert.ok(backend.includes(`requestNetease('${upstream}'`), upstream);
+    }
+});
+
 test('backend exposes daily recommendation, liked ids and like toggle routes', () => {
     assert.match(backend, /router\.get\('\/recommend-songs'/);
     assert.match(backend, /requestNetease\('\/recommend\/songs'/);
@@ -19,9 +28,11 @@ test('backend exposes daily recommendation, liked ids and like toggle routes', (
 
 test('frontend wires the daily playlist, shuffle toggle and like button', () => {
     assert.match(frontend, /id="nmcnativePlayerLike"/);
-    assert.match(frontend, /id="nmcnativePlayerShuffle"/);
+    assert.match(frontend, /id="nmcnativePlayMode"/);
+    assert.match(frontend, /id="nmcnativeSourceDiscover"/);
+    assert.match(frontend, /audio\.loop = currentPlayMode\(\) === 'one'/);
     assert.match(frontend, /playlistId === DAILY_PLAYLIST_ID\s*\? await api\('\/recommend-songs'\)/);
-    assert.match(frontend, /shufflePlayback/);
+    assert.match(frontend, /api\(`\/discover\/playlists\?/);
     // Like results must be discarded if the account changed mid-request.
     assert.match(frontend, /await api\('\/like-song'[\s\S]{0,400}assertSameAccount\(startEpoch, accountId, accountUid\)/);
 });

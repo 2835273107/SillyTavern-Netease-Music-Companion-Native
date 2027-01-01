@@ -2488,6 +2488,113 @@ export async function init(router) {
         response.json({ ok: true, accountId, song_id: songId, liked: like });
     }));
 
+    // ---- Discover (like the NetEase mobile app: recommended playlists, charts, categories, playlist search)
+    const playlistCard = playlist => ({
+        id: cleanText(playlist?.id, 80),
+        name: cleanText(playlist?.name, 200),
+        coverUrl: normalizeCoverUrl(playlist?.coverImgUrl || playlist?.picUrl || playlist?.coverUrl),
+        trackCount: Number(playlist?.trackCount) || 0,
+        playCount: Number(playlist?.playCount ?? playlist?.playcount) || 0,
+        creator: cleanText(playlist?.creator?.nickname, 80),
+        note: cleanText(playlist?.updateFrequency || playlist?.copywriter, 80),
+    });
+    const playlistCards = list => (Array.isArray(list) ? list : [])
+        .map(playlistCard)
+        .filter(item => /^\d{1,20}$/.test(item.id) && item.name);
+    const DISCOVER_PAGE_SIZE = 30;
+    const FALLBACK_PLAYLIST_CATEGORIES = ['华语', '流行', '摇滚', '民谣', '电子', '轻音乐', 'ACG', '古风', '说唱', '欧美', '日语', '韩语', '影视原声', '治愈', '学习', '夜晚'];
+
+    const optionalCookie = request => accountCookie(getRequestAccount(request).account);
+
+    router.get('/discover/categories', wrapRoute(async (request, response) => {
+        let categories = [];
+        try {
+            const { body } = await requestNetease('/playlist/hot', { cookie: optionalCookie(request) });
+            categories = (Array.isArray(body?.tags) ? body.tags : [])
+                .map(tag => cleanText(tag?.name, 20))
+                .filter(Boolean);
+        } catch {
+            categories = [];
+        }
+        const merged = [...new Set([...categories, ...FALLBACK_PLAYLIST_CATEGORIES])].slice(0, 24);
+        response.json({ categories: merged });
+    }));
+
+    router.get('/discover/playlists', wrapRoute(async (request, response) => {
+        const kind = cleanText(request.query.kind, 20) || 'recommend';
+        const offset = Math.max(0, Math.min(3000, Math.floor(Number(request.query.offset) || 0)));
+        const cookie = optionalCookie(request);
+
+        if (kind === 'recommend') {
+            let playlists = [];
+            if (cookie) {
+                try {
+                    const { body } = await requestNetease('/recommend/resource', { cookie });
+                    playlists = playlistCards(body?.recommend || upstreamData(body)?.recommend);
+                } catch {
+                    playlists = [];
+                }
+            }
+            if (playlists.length < 12) {
+                const { body } = await requestNetease('/personalized', { params: { limit: DISCOVER_PAGE_SIZE }, cookie });
+                const seen = new Set(playlists.map(item => item.id));
+                for (const item of playlistCards(body?.result || upstreamData(body)?.result)) {
+                    if (!seen.has(item.id)) {
+                        seen.add(item.id);
+                        playlists.push(item);
+                    }
+                }
+            }
+            response.json({ kind, playlists, more: false });
+            return;
+        }
+
+        if (kind === 'toplist') {
+            const { body } = await requestNetease('/toplist', { cookie });
+            response.json({ kind, playlists: playlistCards(body?.list || upstreamData(body)?.list), more: false });
+            return;
+        }
+
+        if (kind === 'category') {
+            const cat = cleanText(request.query.cat, 30) || '全部';
+            const { body } = await requestNetease('/top/playlist', {
+                params: { cat, order: 'hot', limit: DISCOVER_PAGE_SIZE, offset },
+                cookie,
+            });
+            response.json({
+                kind,
+                cat,
+                playlists: playlistCards(body?.playlists || upstreamData(body)?.playlists),
+                more: body?.more === true,
+                nextOffset: offset + DISCOVER_PAGE_SIZE,
+            });
+            return;
+        }
+
+        if (kind === 'search') {
+            const keyword = cleanText(request.query.keyword, 100);
+            if (!keyword) {
+                throw new PublicError('请输入要搜索的歌单关键词');
+            }
+            const { body } = await requestNetease('/cloudsearch', {
+                params: { keywords: keyword, type: 1000, limit: DISCOVER_PAGE_SIZE, offset },
+                cookie,
+            });
+            const result = body?.result || upstreamData(body)?.result || {};
+            const total = Number(result.playlistCount) || 0;
+            response.json({
+                kind,
+                keyword,
+                playlists: playlistCards(result.playlists),
+                more: offset + DISCOVER_PAGE_SIZE < total,
+                nextOffset: offset + DISCOVER_PAGE_SIZE,
+            });
+            return;
+        }
+
+        throw new PublicError('kind 只能是 recommend / toplist / category / search');
+    }));
+
     router.get('/user-playlists', wrapRoute(async (request, response) => {
         const { accountId, account, cookie } = requestCookieOrThrow(request);
         const uid = await resolveRequestUid(accountId, account, cookie);
