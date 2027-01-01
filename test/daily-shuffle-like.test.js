@@ -26,10 +26,17 @@ test('backend exposes daily recommendation, liked ids and like toggle routes', (
     assert.match(backend, /router\.post\('\/like-song', wrapRoute\(async \(request, response\) => \{\s*const \{ accountId, cookie \} = requestCookieOrThrow\(request, \{ verifyAccountUid: true \}\)/);
 });
 
-test('frontend wires the daily playlist, shuffle toggle and like button', () => {
+test('frontend wires dedicated discover tab with daily hero card, prompts inside settings, play mode and like button', () => {
     assert.match(frontend, /id="nmcnativePlayerLike"/);
     assert.match(frontend, /id="nmcnativePlayMode"/);
-    assert.match(frontend, /id="nmcnativeSourceDiscover"/);
+    assert.match(frontend, /id="nmcnativeTabDiscover"/);
+    assert.match(frontend, /data-nmcnative-panel="discover"/);
+    assert.match(frontend, /id="nmcnativeDailyHero"/);
+    assert.match(frontend, /id="nmcnativeDailyPlayBtn"/);
+    assert.match(frontend, /data-nmcnative-settings-tab="prompts"/);
+    assert.match(frontend, /data-nmcnative-settings-panel="prompts"/);
+    assert.doesNotMatch(frontend, /id="nmcnativeSourceDiscover"/);
+    assert.doesNotMatch(frontend, /id="nmcnativeTabPrompts"/);
     assert.match(frontend, /audio\.loop = currentPlayMode\(\) === 'one'/);
     assert.match(frontend, /playlistId === DAILY_PLAYLIST_ID\s*\? await api\('\/recommend-songs'\)/);
     assert.match(frontend, /api\(`\/discover\/playlists\?/);

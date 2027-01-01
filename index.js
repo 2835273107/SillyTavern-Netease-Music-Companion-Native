@@ -856,10 +856,13 @@ function initializeSettings() {
     } else if (!['local', 'native'].includes(extension_settings[EXTENSION_KEY].togetherCreationMode)) {
         extension_settings[EXTENSION_KEY].togetherCreationMode = 'local';
     }
-    if (!['player', 'together', 'playlists', 'prompts', 'account'].includes(extension_settings[EXTENSION_KEY].activeTab)) {
+    if (extension_settings[EXTENSION_KEY].activeTab === 'prompts') {
+        extension_settings[EXTENSION_KEY].activeTab = 'account';
+        state.settingsSubtab = 'prompts';
+    } else if (!['player', 'discover', 'together', 'playlists', 'account'].includes(extension_settings[EXTENSION_KEY].activeTab)) {
         extension_settings[EXTENSION_KEY].activeTab = 'player';
     }
-    if (!['playlist', 'discover', 'tracks', 'search'].includes(extension_settings[EXTENSION_KEY].playerSource)) {
+    if (!['playlist', 'tracks', 'search'].includes(extension_settings[EXTENSION_KEY].playerSource)) {
         extension_settings[EXTENSION_KEY].playerSource = 'playlist';
     }
     state.playerSource = extension_settings[EXTENSION_KEY].playerSource;
@@ -1171,7 +1174,11 @@ function applyUiTheme(theme, { persist = true } = {}) {
 }
 
 function activateTab(tab, { persist = true, userInitiated = false } = {}) {
-    const selected = ['player', 'together', 'playlists', 'prompts', 'account'].includes(tab)
+    if (tab === 'prompts') {
+        activateSettingsSubtab('prompts');
+        tab = 'account';
+    }
+    const selected = ['player', 'discover', 'together', 'playlists', 'account'].includes(tab)
         ? tab
         : 'player';
     document.querySelectorAll('[data-nmcnative-tab]').forEach(button => {
@@ -1189,6 +1196,10 @@ function activateTab(tab, { persist = true, userInitiated = false } = {}) {
     if (persist && extension_settings[EXTENSION_KEY]) {
         extension_settings[EXTENSION_KEY].activeTab = selected;
         saveSettingsDebounced();
+    }
+    if (selected === 'discover') {
+        ensureDiscoverLoaded();
+        renderDailyHeroCard();
     }
     if (selected === 'together') {
         if (state.operationMessageFromTogether || isMobileClient()) {
@@ -1221,7 +1232,7 @@ function activateTab(tab, { persist = true, userInitiated = false } = {}) {
 }
 
 function activatePlayerSource(source, { persist = true } = {}) {
-    const selected = ['playlist', 'discover', 'tracks', 'search'].includes(source) ? source : 'playlist';
+    const selected = ['playlist', 'tracks', 'search'].includes(source) ? source : 'playlist';
     state.playerSource = selected;
     state.playerSelectionSource = selected === 'search' ? 'search' : 'playlist';
     document.querySelectorAll('[data-nmcnative-player-source]').forEach(button => {
@@ -1235,9 +1246,6 @@ function activatePlayerSource(source, { persist = true } = {}) {
     if (persist && extension_settings[EXTENSION_KEY]) {
         extension_settings[EXTENSION_KEY].playerSource = selected;
         saveSettingsDebounced();
-    }
-    if (selected === 'discover') {
-        ensureDiscoverLoaded();
     }
     renderTrackActions();
 }
@@ -2094,9 +2102,7 @@ function renderPlayerPlaylistChoices() {
     renderPlaylistChoices({
         listId: 'nmcnativePlayerPlaylistList',
         selectId: 'nmcnativePlayerPlaylist',
-        playlists: state.loggedIn
-            ? [dailyPlaylistEntry(), ...state.playerPlaylists]
-            : state.playerPlaylists,
+        playlists: state.playerPlaylists,
         query: element('nmcnativePlayerPlaylistSearch')?.value || '',
         onSelect: playlist => {
             state.playerSelectionSource = 'playlist';
@@ -2371,6 +2377,7 @@ async function refreshStatus({ silent = false, accountId = undefined } = {}) {
         });
         updateActiveLabel();
         updatePlaylistControls();
+        renderDailyHeroCard();
         const apiState = status.neteaseApi || {};
         const apiMessage = apiState.ready === false && apiState.error
             ? `网易云 API 未能启动：${apiState.error}`
@@ -4101,7 +4108,7 @@ async function importUserFloatingLyricsPresetsFromFile(file) {
 }
 
 function activateSettingsSubtab(subtab) {
-    const selected = ['account', 'ui', 'lyrics'].includes(subtab) ? subtab : 'account';
+    const selected = ['account', 'ui', 'lyrics', 'prompts'].includes(subtab) ? subtab : 'account';
     state.settingsSubtab = selected;
     document.querySelectorAll('[data-nmcnative-settings-tab]').forEach(btn => {
         const active = btn.dataset.nmcnativeSettingsTab === selected;
@@ -6416,7 +6423,6 @@ async function refreshPlayerPlaylists() {
     void refreshLikedSongIds();
     const previous = select.value || state.currentPlaylist?.id || '';
     select.replaceChildren(option('', '— 选择一个歌单 —'));
-    select.append(option(DAILY_PLAYLIST_ID, '每日推荐'));
     for (const playlist of state.playerPlaylists) {
         select.append(option(
             playlist.id,
@@ -6424,6 +6430,7 @@ async function refreshPlayerPlaylists() {
         ));
     }
     if (String(previous) === DAILY_PLAYLIST_ID) {
+        select.append(option(DAILY_PLAYLIST_ID, '每日推荐'));
         select.value = DAILY_PLAYLIST_ID;
     } else if (state.playerPlaylists.some(playlist => String(playlist.id) === String(previous))) {
         select.value = String(previous);
@@ -6581,6 +6588,7 @@ async function loadPlayerPlaylistTracks({ silent = false, autoplay = false, play
     renderPlayerPlaylistChoices();
     renderPlayerPlaylistTrackChoices();
     renderDiscoverGrid();
+    renderDailyHeroCard();
     renderTrackActions();
     renderPlayerProgress();
     const playlist = findPlayerPlaylist(playlistId);
@@ -7042,6 +7050,66 @@ function renderDiscoverChips() {
     }));
 }
 
+function renderDailyHeroCard() {
+    const card = element('nmcnativeDailyHero');
+    if (!card) {
+        return;
+    }
+    const now = new Date();
+    const monthNames = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+    setText('nmcnativeDailyMonth', monthNames[now.getMonth()] || '');
+    setText('nmcnativeDailyDay', String(now.getDate()).padStart(2, '0'));
+    const isLoaded = String(state.loadedPlaylistTracksId) === DAILY_PLAYLIST_ID && state.playerPlaylistTracks.length > 0;
+    const audio = element('nmcnativePlayerAudio');
+    const isPlayingDaily = isLoaded && state.playerSelectionSource === 'playlist' && Boolean(audio?.src && !audio.paused);
+    card.classList.toggle('is-playing', isPlayingDaily);
+    const subText = !state.loggedIn
+        ? '扫码登录网易云后，每天早上 6:00 生成你的私人歌单'
+        : isLoaded
+            ? `今日共 ${state.playerPlaylistTracks.length} 首专属曲目${isPlayingDaily ? ' · 正在播放' : ''}`
+            : '根据你的听歌口味，每天早上 6:00 更新 30+ 首';
+    setText('nmcnativeDailyHeroSub', subText);
+    const playBtn = element('nmcnativeDailyPlayBtn');
+    const shuffleBtn = element('nmcnativeDailyShuffleBtn');
+    const peekBtn = element('nmcnativeDailyPeekBtn');
+    if (playBtn) {
+        playBtn.disabled = !state.loggedIn;
+    }
+    if (shuffleBtn) {
+        shuffleBtn.disabled = !state.loggedIn;
+    }
+    if (peekBtn) {
+        peekBtn.disabled = !state.loggedIn;
+    }
+}
+
+async function openDailyRecommendation({ autoplay = true, shuffle = false, openTracks = false } = {}) {
+    if (!state.loggedIn) {
+        activateTab('account', { userInitiated: true });
+        activateSettingsSubtab('account');
+        setMessage('请先扫码登录网易云账号，再开启每日推荐。', 'info');
+        return;
+    }
+    state.playerSelectionSource = 'playlist';
+    state.tracksOrigin = 'discover';
+    if (shuffle) {
+        setPlayMode('shuffle', { notify: false });
+    }
+    await withBusy('正在读取今日推荐曲目...', async () => {
+        await loadPlayerPlaylistTracks({
+            autoplay,
+            playlistId: DAILY_PLAYLIST_ID,
+            silent: !openTracks && !autoplay,
+        });
+        if (openTracks) {
+            activateTab('player', { userInitiated: true });
+            setPlaylistDrawerOpen(true, { source: 'tracks' });
+        } else if (autoplay) {
+            activateTab('player', { userInitiated: true });
+        }
+    });
+}
+
 function createDiscoverCard(playlist) {
     const id = String(playlist.id);
     const card = document.createElement('button');
@@ -7069,6 +7137,16 @@ function createDiscoverCard(playlist) {
         badge.append(icon, document.createTextNode(count));
         cover.append(badge);
     }
+    const peek = document.createElement('span');
+    peek.className = 'nmcnative-discover-peek';
+    peek.dataset.discoverAction = 'peek';
+    peek.title = '查看歌单曲目';
+    const peekIcon = document.createElement('i');
+    peekIcon.className = 'fa-solid fa-list-ul';
+    peekIcon.setAttribute('aria-hidden', 'true');
+    peek.append(peekIcon);
+    cover.append(peek);
+
     const play = document.createElement('span');
     play.className = 'nmcnative-discover-play';
     play.setAttribute('aria-hidden', 'true');
@@ -7088,13 +7166,20 @@ function createDiscoverCard(playlist) {
         note.textContent = noteText;
         card.append(note);
     }
-    card.addEventListener('click', () => {
+    card.addEventListener('click', event => {
         state.discoverCache.set(id, playlist);
         state.playerSelectionSource = 'playlist';
         state.tracksOrigin = 'discover';
+        const peekOnly = Boolean(event.target?.closest?.('[data-discover-action="peek"]'));
         void withBusy(
-            `正在播放「${playlist.name || '歌单'}」...`,
-            () => loadPlayerPlaylistTracks({ autoplay: true, playlistId: id }),
+            peekOnly ? `正在读取「${playlist.name || '歌单'}」曲目...` : `正在播放「${playlist.name || '歌单'}」...`,
+            async () => {
+                await loadPlayerPlaylistTracks({ autoplay: !peekOnly, playlistId: id });
+                activateTab('player', { userInitiated: true });
+                if (peekOnly) {
+                    setPlaylistDrawerOpen(true, { source: 'tracks' });
+                }
+            },
         );
     });
     return card;
@@ -10815,6 +10900,128 @@ function injectStyles() {
             display: block;
         }
 
+        /* Dedicated Tab 2: Discover (Daily Recommendation Hero + Playlist Plaza) */
+        .nmcnative-app-core .nmcnative-daily-hero {
+            position: relative;
+            margin: 2px 0 16px;
+            padding: 15px 16px 14px;
+            border-radius: 18px;
+            background: linear-gradient(138deg, var(--nmc-rose) 0%, color-mix(in srgb, var(--nmc-rose) 74%, #ff7a59) 100%);
+            color: #ffffff;
+            box-shadow: 0 10px 24px -10px color-mix(in srgb, var(--nmc-rose) 58%, transparent);
+            overflow: hidden;
+        }
+        .nmcnative-app-core .nmcnative-daily-hero-main {
+            display: flex;
+            align-items: center;
+            gap: 13px;
+            margin-bottom: 13px;
+        }
+        .nmcnative-app-core .nmcnative-daily-cal {
+            flex: 0 0 auto;
+            width: 52px;
+            height: 54px;
+            border-radius: 13px;
+            background: rgba(255, 255, 255, .18);
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 1px;
+            color: #ffffff;
+        }
+        .nmcnative-app-core .nmcnative-daily-cal-month {
+            font-size: .56rem;
+            font-weight: 700;
+            letter-spacing: 0.1em;
+            line-height: 1;
+            opacity: .88;
+        }
+        .nmcnative-app-core .nmcnative-daily-cal-day {
+            font-size: 1.32rem;
+            font-weight: 800;
+            letter-spacing: -0.03em;
+            line-height: 1.05;
+            font-variant-numeric: tabular-nums;
+        }
+        .nmcnative-app-core .nmcnative-daily-copy {
+            min-width: 0;
+            flex: 1;
+        }
+        .nmcnative-app-core .nmcnative-daily-title {
+            margin: 0;
+            font-size: 1.08rem;
+            font-weight: 700;
+            letter-spacing: -0.02em;
+            color: #ffffff;
+            line-height: 1.2;
+        }
+        .nmcnative-app-core .nmcnative-daily-sub {
+            margin: 4px 0 0;
+            font-size: .74rem;
+            line-height: 1.38;
+            color: rgba(255, 255, 255, .86);
+        }
+        .nmcnative-app-core .nmcnative-daily-actions {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+        }
+        .nmcnative-app-core .nmcnative-daily-btn {
+            appearance: none;
+            height: 32px;
+            min-height: 32px;
+            padding: 0 12px;
+            border: none !important;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, .2) !important;
+            color: #ffffff !important;
+            font-family: inherit;
+            font-size: .75rem;
+            font-weight: 600;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 5px;
+            white-space: nowrap;
+            cursor: pointer;
+            transition: background .15s ease, transform .12s ease, opacity .15s ease;
+        }
+        .nmcnative-app-core .nmcnative-daily-btn:hover:not(:disabled) {
+            background: rgba(255, 255, 255, .3) !important;
+        }
+        .nmcnative-app-core .nmcnative-daily-btn:active:not(:disabled) {
+            transform: scale(.96);
+        }
+        .nmcnative-app-core .nmcnative-daily-btn:disabled {
+            opacity: .55;
+            cursor: default;
+        }
+        .nmcnative-app-core .nmcnative-daily-btn.is-primary {
+            flex: 1 1 auto;
+            background: #ffffff !important;
+            color: var(--nmc-rose) !important;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, .14);
+        }
+        .nmcnative-app-core .nmcnative-daily-btn.is-primary:hover:not(:disabled) {
+            background: rgba(255, 255, 255, .92) !important;
+        }
+        .nmcnative-app-core .nmcnative-daily-btn.is-primary i {
+            font-size: .68rem;
+        }
+        .nmcnative-app-core .nmcnative-daily-btn.is-ghost {
+            padding: 0 10px;
+            background: rgba(0, 0, 0, .14) !important;
+        }
+        .nmcnative-app-core .nmcnative-daily-btn.is-ghost:hover:not(:disabled) {
+            background: rgba(0, 0, 0, .24) !important;
+        }
+        .nmcnative-app-core .nmcnative-daily-btn.is-ghost i {
+            font-size: .66rem;
+        }
+
         /* Discover: chips + cover grid (NetEase mobile style) */
         .nmcnative-app-core .nmcnative-chip-row {
             display: flex;
@@ -10864,13 +11071,16 @@ function injectStyles() {
         }
         .nmcnative-app-core .nmcnative-discover-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(86px, 1fr));
-            gap: 12px 10px;
-            max-height: 316px;
-            overflow-y: auto;
-            margin: 0 -4px;
-            padding: 2px 4px 4px;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 14px 10px;
+            margin: 2px 0 4px;
+            padding: 2px 0 4px;
             align-content: start;
+        }
+        @media (max-width: 340px) {
+            .nmcnative-app-core .nmcnative-discover-grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
         }
         .nmcnative-app-core .nmcnative-discover-card {
             appearance: none;
@@ -10933,6 +11143,26 @@ function injectStyles() {
         .nmcnative-app-core .nmcnative-discover-count i {
             font-size: .45rem;
         }
+        .nmcnative-app-core .nmcnative-discover-peek {
+            position: absolute;
+            left: 6px;
+            bottom: 6px;
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            background: rgba(0, 0, 0, .48);
+            color: #ffffff;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: .58rem;
+            opacity: 0;
+            transform: translateY(4px) scale(.9);
+            transition: opacity .18s ease, transform .22s cubic-bezier(.22, 1, .36, 1), background .15s ease;
+        }
+        .nmcnative-app-core .nmcnative-discover-peek:hover {
+            background: rgba(0, 0, 0, .72);
+        }
         .nmcnative-app-core .nmcnative-discover-play {
             position: absolute;
             right: 6px;
@@ -10961,12 +11191,15 @@ function injectStyles() {
         }
         .nmcnative-app-core .nmcnative-discover-card:hover .nmcnative-discover-play,
         .nmcnative-app-core .nmcnative-discover-card:focus-visible .nmcnative-discover-play,
-        .nmcnative-app-core .nmcnative-discover-card.is-current .nmcnative-discover-play {
+        .nmcnative-app-core .nmcnative-discover-card.is-current .nmcnative-discover-play,
+        .nmcnative-app-core .nmcnative-discover-card:hover .nmcnative-discover-peek,
+        .nmcnative-app-core .nmcnative-discover-card:focus-visible .nmcnative-discover-peek {
             opacity: 1;
             transform: none;
         }
         @media (hover: none) {
-            .nmcnative-app-core .nmcnative-discover-play {
+            .nmcnative-app-core .nmcnative-discover-play,
+            .nmcnative-app-core .nmcnative-discover-peek {
                 opacity: 1;
                 transform: none;
             }
@@ -12876,7 +13109,7 @@ function injectStyles() {
         /* Segmented Settings Sub-tabs & iOS Grouped Appearance Studio */
         .nmcnative-app-core .nmcnative-settings-seg {
             display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
+            grid-template-columns: repeat(4, minmax(0, 1fr));
             gap: 2px;
             padding: 3px;
             margin-bottom: 14px;
@@ -12885,12 +13118,13 @@ function injectStyles() {
         }
         .nmcnative-app-core .nmcnative-settings-seg button {
             min-height: 29px;
-            padding: 0 8px;
+            padding: 0 4px;
             border-radius: 8px;
             background: transparent;
             color: var(--nmc-sub);
-            font-size: .75rem;
+            font-size: .74rem;
             font-weight: 500;
+            white-space: nowrap;
             box-shadow: none;
             transition: background .16s cubic-bezier(.23, 1, .32, 1), color .16s ease;
         }
@@ -13928,8 +14162,7 @@ function panelHtml() {
                             <div id="nmcnativePlaylistDrawer" class="nmcnative-playlist-drawer" hidden>
                                 <div class="nmcnative-drawer-head">
                                     <div class="nmcnative-source-switch" role="tablist" aria-label="歌单与点歌">
-                                        <button id="nmcnativeSourcePlaylist" class="nmcnative-source-button active" type="button" data-nmcnative-player-source="playlist" aria-selected="true">我的</button>
-                                        <button id="nmcnativeSourceDiscover" class="nmcnative-source-button" type="button" data-nmcnative-player-source="discover" aria-selected="false">发现</button>
+                                        <button id="nmcnativeSourcePlaylist" class="nmcnative-source-button active" type="button" data-nmcnative-player-source="playlist" aria-selected="true">我的歌单</button>
                                         <button id="nmcnativeSourceTracks" class="nmcnative-source-button" type="button" data-nmcnative-player-source="tracks" aria-selected="false">曲目</button>
                                         <button id="nmcnativeSourceSearch" class="nmcnative-source-button" type="button" data-nmcnative-player-source="search" aria-selected="false">搜歌</button>
                                     </div>
@@ -13950,17 +14183,6 @@ function panelHtml() {
                                     <select id="nmcnativePlayerPlaylist" hidden aria-hidden="true">
                                         <option value="">— 刷新歌单后选择 —</option>
                                     </select>
-                                </div>
-
-                                <div data-nmcnative-player-source-panel="discover" data-active="false">
-                                    <div class="nmcnative-search-bar">
-                                        <i class="fa-solid fa-magnifying-glass nmcnative-search-icon" aria-hidden="true"></i>
-                                        <input id="nmcnativeDiscoverSearchInput" type="search" placeholder="搜歌单：学习、夜晚、周杰伦…" aria-label="搜索歌单">
-                                        <button id="nmcnativeDiscoverSearch" class="nmcnative-search-submit" type="button">搜索</button>
-                                    </div>
-                                    <div id="nmcnativeDiscoverChips" class="nmcnative-chip-row" role="tablist" aria-label="歌单分类"></div>
-                                    <div id="nmcnativeDiscoverGrid" class="nmcnative-discover-grid" role="list" aria-label="发现歌单"></div>
-                                    <button id="nmcnativeDiscoverMore" class="nmcnative-discover-more" type="button" hidden>加载更多歌单</button>
                                 </div>
 
                                 <div data-nmcnative-player-source-panel="tracks" data-active="false">
@@ -14062,6 +14284,37 @@ function panelHtml() {
                                         <p id="nmcnativeSecondaryAiStatus" class="nmcnative-status-line">默认使用酒馆主 AI</p>
                                     </div>
                                 </details>
+                            </div>
+                        </section>
+
+                        <section id="nmcnativeDiscoverSection" class="nmcnative-section" data-nmcnative-panel="discover" data-active="false">
+                            <div id="nmcnativeDailyHero" class="nmcnative-daily-hero">
+                                <div class="nmcnative-daily-hero-main">
+                                    <div class="nmcnative-daily-cal" aria-hidden="true">
+                                        <span id="nmcnativeDailyMonth" class="nmcnative-daily-cal-month">JAN</span>
+                                        <span id="nmcnativeDailyDay" class="nmcnative-daily-cal-day">01</span>
+                                    </div>
+                                    <div class="nmcnative-daily-copy">
+                                        <h4 class="nmcnative-daily-title">每日推荐</h4>
+                                        <p id="nmcnativeDailyHeroSub" class="nmcnative-daily-sub">根据你的听歌口味，每天早上 6:00 更新 30+ 首</p>
+                                    </div>
+                                </div>
+                                <div class="nmcnative-daily-actions">
+                                    <button id="nmcnativeDailyPlayBtn" class="nmcnative-daily-btn is-primary" type="button"><i class="fa-solid fa-play" aria-hidden="true"></i><span>播放今日日推</span></button>
+                                    <button id="nmcnativeDailyShuffleBtn" class="nmcnative-daily-btn" type="button" title="随机打乱播放今日日推"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 14 4 4-4 4"/><path d="m18 2 4 4-4 4"/><path d="M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22"/><path d="M2 6h1.9c1.5 0 2.9.9 3.6 2.2"/><path d="M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8"/></svg><span>随机</span></button>
+                                    <button id="nmcnativeDailyPeekBtn" class="nmcnative-daily-btn is-ghost" type="button" title="查看今日推荐曲目列表"><span>曲目</span><i class="fa-solid fa-angle-right" aria-hidden="true"></i></button>
+                                </div>
+                            </div>
+
+                            <div class="nmcnative-discover-Plaza">
+                                <div class="nmcnative-search-bar">
+                                    <i class="fa-solid fa-magnifying-glass nmcnative-search-icon" aria-hidden="true"></i>
+                                    <input id="nmcnativeDiscoverSearchInput" type="search" placeholder="搜歌单：学习、夜晚、周杰伦…" aria-label="搜索歌单">
+                                    <button id="nmcnativeDiscoverSearch" class="nmcnative-search-submit" type="button">搜索</button>
+                                </div>
+                                <div id="nmcnativeDiscoverChips" class="nmcnative-chip-row" role="tablist" aria-label="歌单分类"></div>
+                                <div id="nmcnativeDiscoverGrid" class="nmcnative-discover-grid" role="list" aria-label="发现歌单"></div>
+                                <button id="nmcnativeDiscoverMore" class="nmcnative-discover-more" type="button" hidden>加载更多歌单</button>
                             </div>
                         </section>
 
@@ -14199,8 +14452,9 @@ function panelHtml() {
                         <section class="nmcnative-section" data-nmcnative-panel="account" data-active="false">
                             <div class="nmcnative-settings-seg" role="tablist" aria-label="设置与外观">
                                 <button type="button" class="active" data-nmcnative-settings-tab="account" aria-selected="true">账号</button>
-                                <button type="button" data-nmcnative-settings-tab="ui" aria-selected="false">界面皮肤</button>
-                                <button type="button" data-nmcnative-settings-tab="lyrics" aria-selected="false">桌面歌词</button>
+                                <button type="button" data-nmcnative-settings-tab="ui" aria-selected="false">皮肤</button>
+                                <button type="button" data-nmcnative-settings-tab="lyrics" aria-selected="false">歌词</button>
+                                <button type="button" data-nmcnative-settings-tab="prompts" aria-selected="false">提示词</button>
                             </div>
 
                             <div class="nmcnative-settings-pane" data-nmcnative-settings-panel="account" data-active="true">
@@ -14539,50 +14793,50 @@ function panelHtml() {
                                     <span>显示底板描边与阴影（不透明度 0% 时自动无框）</span>
                                 </label>
                             </div>
-                        </section>
 
-                        <section class="nmcnative-section" data-nmcnative-panel="prompts" data-active="false">
-                            <div class="nmcnative-plain-block">
-                                <h4 class="nmcnative-shelf-title">语气风格</h4>
-                                <div class="nmcnative-field">
-                                    <select id="nmcnativePromptGroup" aria-label="选择语气方案"></select>
-                                </div>
-                                <p id="nmcnativePromptGroupSummary" class="nmcnative-note">完全顺应角色原本性格与亲疏分寸，不额外加戏，适合绝大多数角色卡。</p>
-                            </div>
-
-                            <div class="nmcnative-hairline"></div>
-
-                            <div class="nmcnative-plain-block">
-                                <div class="nmcnative-shelf-head">
-                                    <h4 class="nmcnative-shelf-title">功能模板</h4>
-                                    <button id="nmcnativePromptReset" class="nmcnative-link-btn" type="button">恢复默认</button>
-                                </div>
-                                <div class="nmcnative-field">
-                                    <select id="nmcnativePromptKey" aria-label="选择要查看或修改的功能"></select>
-                                </div>
-                                <p id="nmcnativePromptDescription" class="nmcnative-note"></p>
-                                <textarea id="nmcnativePromptText" class="nmcnative-prompt-text" rows="8" spellcheck="false" aria-label="提示词内容"></textarea>
-                                <p id="nmcnativePromptVars" class="nmcnative-note"></p>
-                                <p id="nmcnativePromptState" class="nmcnative-status-line"></p>
-                            </div>
-
-                            <div class="nmcnative-sheet-group">
-                                <details class="nmcnative-sheet">
-                                    <summary>方案管理与导入导出</summary>
-                                    <div class="nmcnative-sheet-body">
-                                        <div class="nmcnative-actions nmcnative-actions-3">
-                                            <button id="nmcnativePromptGroupNew" type="button">新建副本</button>
-                                            <button id="nmcnativePromptGroupRename" type="button">重命名</button>
-                                            <button id="nmcnativePromptGroupDelete" class="nmcnative-text-danger" type="button">删除</button>
-                                        </div>
-                                        <div class="nmcnative-actions nmcnative-actions-3">
-                                            <button id="nmcnativePromptExport" type="button">导出当前</button>
-                                            <button id="nmcnativePromptExportAll" type="button">导出全部</button>
-                                            <button id="nmcnativePromptImport" class="nmcnative-btn-ink" type="button">导入</button>
-                                        </div>
-                                        <input id="nmcnativePromptImportFile" type="file" accept=".json,application/json" hidden>
+                            <div class="nmcnative-settings-pane" data-nmcnative-settings-panel="prompts" data-active="false">
+                                <div class="nmcnative-plain-block">
+                                    <h4 class="nmcnative-shelf-title">语气风格</h4>
+                                    <div class="nmcnative-field">
+                                        <select id="nmcnativePromptGroup" aria-label="选择语气方案"></select>
                                     </div>
-                                </details>
+                                    <p id="nmcnativePromptGroupSummary" class="nmcnative-note">完全顺应角色原本性格与亲疏分寸，不额外加戏，适合绝大多数角色卡。</p>
+                                </div>
+
+                                <div class="nmcnative-hairline"></div>
+
+                                <div class="nmcnative-plain-block">
+                                    <div class="nmcnative-shelf-head">
+                                        <h4 class="nmcnative-shelf-title">功能模板</h4>
+                                        <button id="nmcnativePromptReset" class="nmcnative-link-btn" type="button">恢复默认</button>
+                                    </div>
+                                    <div class="nmcnative-field">
+                                        <select id="nmcnativePromptKey" aria-label="选择要查看或修改的功能"></select>
+                                    </div>
+                                    <p id="nmcnativePromptDescription" class="nmcnative-note"></p>
+                                    <textarea id="nmcnativePromptText" class="nmcnative-prompt-text" rows="8" spellcheck="false" aria-label="提示词内容"></textarea>
+                                    <p id="nmcnativePromptVars" class="nmcnative-note"></p>
+                                    <p id="nmcnativePromptState" class="nmcnative-status-line"></p>
+                                </div>
+
+                                <div class="nmcnative-sheet-group">
+                                    <details class="nmcnative-sheet">
+                                        <summary>方案管理与导入导出</summary>
+                                        <div class="nmcnative-sheet-body">
+                                            <div class="nmcnative-actions nmcnative-actions-3">
+                                                <button id="nmcnativePromptGroupNew" type="button">新建副本</button>
+                                                <button id="nmcnativePromptGroupRename" type="button">重命名</button>
+                                                <button id="nmcnativePromptGroupDelete" class="nmcnative-text-danger" type="button">删除</button>
+                                            </div>
+                                            <div class="nmcnative-actions nmcnative-actions-3">
+                                                <button id="nmcnativePromptExport" type="button">导出当前</button>
+                                                <button id="nmcnativePromptExportAll" type="button">导出全部</button>
+                                                <button id="nmcnativePromptImport" class="nmcnative-btn-ink" type="button">导入</button>
+                                            </div>
+                                            <input id="nmcnativePromptImportFile" type="file" accept=".json,application/json" hidden>
+                                        </div>
+                                    </details>
+                                </div>
                             </div>
                         </section>
                     </div>
@@ -14591,6 +14845,10 @@ function panelHtml() {
                         <button id="nmcnativeTabPlayer" class="nmcnative-tab-button active" type="button" data-nmcnative-tab="player">
                             <i class="fa-solid fa-play" aria-hidden="true"></i>
                             <span>播放</span>
+                        </button>
+                        <button id="nmcnativeTabDiscover" class="nmcnative-tab-button" type="button" data-nmcnative-tab="discover">
+                            <i class="fa-regular fa-compass" aria-hidden="true"></i>
+                            <span>发现</span>
                         </button>
                         <button id="nmcnativeTabPlaylists" class="nmcnative-tab-button" type="button" data-nmcnative-tab="playlists">
                             <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
@@ -14603,10 +14861,6 @@ function panelHtml() {
                         <button id="nmcnativeTabAccount" class="nmcnative-tab-button" type="button" data-nmcnative-tab="account">
                             <i class="fa-solid fa-gear" aria-hidden="true"></i>
                             <span>设置</span>
-                        </button>
-                        <button id="nmcnativeTabPrompts" class="nmcnative-tab-button" type="button" data-nmcnative-tab="prompts">
-                            <i class="fa-solid fa-sliders" aria-hidden="true"></i>
-                            <span>提示词</span>
                         </button>
                     </nav>
                         </div>
@@ -15302,7 +15556,11 @@ function bindEvents() {
         setPlaylistDrawerOpen(false);
     });
     element('nmcnativeBackToPlaylists')?.addEventListener('click', () => {
-        activatePlayerSource(state.tracksOrigin === 'discover' ? 'discover' : 'playlist');
+        if (state.tracksOrigin === 'discover') {
+            activateTab('discover', { userInitiated: true });
+            return;
+        }
+        activatePlayerSource('playlist');
     });
     element('nmcnativeRefreshPlayerPlaylists')?.addEventListener('click', () => {
         void withBusy('正在刷新歌单...', async () => {
@@ -15572,6 +15830,15 @@ function bindEvents() {
     element('nmcnativeTracksShuffle')?.addEventListener('click', () => {
         void playLoadedTracks({ shuffle: true }).catch(error => setMessage(error?.message || String(error), 'error'));
     });
+    element('nmcnativeDailyPlayBtn')?.addEventListener('click', () => {
+        void openDailyRecommendation({ autoplay: true, shuffle: false });
+    });
+    element('nmcnativeDailyShuffleBtn')?.addEventListener('click', () => {
+        void openDailyRecommendation({ autoplay: true, shuffle: true });
+    });
+    element('nmcnativeDailyPeekBtn')?.addEventListener('click', () => {
+        void openDailyRecommendation({ autoplay: false, openTracks: true });
+    });
     element('nmcnativeDiscoverSearch')?.addEventListener('click', searchDiscoverPlaylists);
     element('nmcnativeDiscoverSearchInput')?.addEventListener('keydown', event => {
         if (event.key === 'Enter') {
@@ -15593,6 +15860,7 @@ function bindEvents() {
     applyPlayModeToAudio();
     renderDiscoverChips();
     renderDiscoverGrid();
+    renderDailyHeroCard();
     renderTrackActions();
     renderLikeButton();
     element('nmcnativeContinuousPlayback').addEventListener('change', event => {
@@ -15660,11 +15928,13 @@ function bindEvents() {
     element('nmcnativePlayerAudio').addEventListener('play', () => {
         renderPlayerProgress();
         renderPlayerPlaylistChoices();
+        renderDailyHeroCard();
         renderFloatingLyrics();
     });
     element('nmcnativePlayerAudio').addEventListener('pause', () => {
         renderPlayerProgress();
         renderPlayerPlaylistChoices();
+        renderDailyHeroCard();
         renderFloatingLyrics();
     });
     element('nmcnativePlayerAudio').addEventListener('ended', () => {
@@ -15956,6 +16226,7 @@ async function initializePanel() {
     applyCharacterNameCopy();
     renderFloatingLyrics();
     activateTab(extension_settings[EXTENSION_KEY].activeTab, { persist: false });
+    activateSettingsSubtab(state.settingsSubtab);
     activatePlayerSource(extension_settings[EXTENSION_KEY].playerSource, { persist: false });
     setPlaylistDrawerOpen(extension_settings[EXTENSION_KEY].playlistDrawerOpen, { persist: false });
     bindEvents();
