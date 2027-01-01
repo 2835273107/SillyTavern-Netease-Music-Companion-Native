@@ -79,8 +79,7 @@ pwsh -ExecutionPolicy Bypass -File .\install.ps1 -SillyTavernPath "D:\SillyTaver
 macOS / Linux：
 
 ```bash
-chmod +x install.sh
-./install.sh /path/to/SillyTavern
+bash install.sh /path/to/SillyTavern
 ```
 
 安装器会复制前端和后端，从 `config.example.json` 创建 `config.json`（已有配置不会被覆盖），并在首次安装时准备受管的 NeteaseCloudMusicApi，不需要再手动运行 `node app.js`。
@@ -349,14 +348,13 @@ Windows 客户端可能会被以 `--remote-debugging-port=9222` 参数重启（�
 
 ```bash
 pkg update
-pkg install -y git nodejs python
-git clone https://github.com/2835273107/SillyTavern-Netease-Music-Companion-Native.git "$HOME/SillyTavern-Netease-Music-Companion-Native"
-cd "$HOME/SillyTavern-Netease-Music-Companion-Native"
-chmod +x install.sh
-./install.sh "$HOME/SillyTavern"
+pkg install -y curl nodejs
+curl -fsSL https://raw.githubusercontent.com/2835273107/SillyTavern-Netease-Music-Companion-Native/main/mobile-update.sh | bash
 termux-wake-lock
 cd "$HOME/SillyTavern" && node server.js
 ```
+
+安装、更新、修复都是中间那一条命令；加 `-s -- --doctor` 只体检不改动，详见下方「[更新与卸载](#更新与卸载)」。
 
 Termux 没有网易云桌面客户端，一起听需要连接家用电脑上的原生服务，见下文。
 
@@ -427,7 +425,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -SillyTavernPath "D:\Sill
 ```bash
 cd SillyTavern-Netease-Music-Companion-Native
 git pull
-./install.sh /path/to/SillyTavern
+bash install.sh /path/to/SillyTavern
 ```
 
 （将 `"D:\SillyTavern"` 或 `/path/to/SillyTavern` 换成你实际的酒馆目录。）
@@ -443,18 +441,27 @@ git pull
    - 先按上面的步骤在运行酒馆的电脑或云服务器上完成更新并**重启酒馆**。
    - 手机浏览器刷新酒馆页面即可；如果界面仍是旧版（手机浏览器缓存了旧的 `index.js`），在手机浏览器设置中**清除该网页的缓存文件**（只清缓存即可，无需清除 Cookie）再重新打开。
 
-2. **酒馆直接装在安卓手机的 Termux 里**
-   - 打开 **Termux**，进入插件仓库目录拉取新版并重新执行安装脚本：
+2. **酒馆直接装在安卓手机的 Termux 里（推荐用一键脚本）**
+   - 打开 **Termux**，粘贴下面这一行回车。首次安装、更新、修复都用这一条，**不需要 `git pull`，也不需要 `chmod`**：
 
      ```bash
-     cd "$HOME/SillyTavern-Netease-Music-Companion-Native"
-     git pull
-     ./install.sh "$HOME/SillyTavern"
+     curl -fsSL https://raw.githubusercontent.com/2835273107/SillyTavern-Netease-Music-Companion-Native/main/mobile-update.sh | bash
      ```
 
-     （若你的插件或酒馆放在其他目录，请替换为实际路径。）
-   - 在 Termux 中按 `Ctrl + C` 停止酒馆并重新启动（`cd "$HOME/SillyTavern" && node server.js`）。
-   - 回到手机浏览器刷新页面（若未生效同样清除一下浏览器缓存）。
+     脚本会自动：找到酒馆目录 → 找出所有装过的插件副本（包括酒馆「安装扩展」装的、旧脚本装的、装错位置的）→ 备份账号配置 `config.json` → 把多余的旧副本移进 `SillyTavern/nmc-backups/` → 直接下载最新版压缩包覆盖安装 → 自动打开 `enableServerPlugins` → 校验版本。
+   - 只想体检、先看看哪里出了问题（不改任何东西）：
+
+     ```bash
+     curl -fsSL https://raw.githubusercontent.com/2835273107/SillyTavern-Netease-Music-Companion-Native/main/mobile-update.sh | bash -s -- --doctor
+     ```
+
+   - 酒馆不在常见位置时手动指定：把末尾的 `| bash` 换成 `| bash -s -- --st "/你的/SillyTavern"`。
+   - 运行完后在 Termux 中按 `Ctrl + C` 停止酒馆并重新启动（`cd "$HOME/SillyTavern" && node server.js`），再清一下手机浏览器的网页缓存（只清缓存，不清 Cookie）重新打开。底部第 4 个分页叫「设置」就是新版。
+
+> **为什么以前手机“怎么更新都没变化”？** 常见有三种原因，新脚本都会自动处理：
+> 1. 用酒馆自带的「安装扩展」装过一次、又用安装脚本装过一次，酒馆会**同时加载两份**，旧的那份一直在生效；酒馆的「更新」按钮也只会更新其中一份，并且不会更新后端。
+> 2. 以前教程里的 `chmod +x install.sh` 会让 git 认为文件被改过，之后 `git pull` 会直接拒绝更新。
+> 3. `config.yaml` 里 `enableServerPlugins` 没开，或内置网易云 API 依赖没装好，后端根本没加载。
 
 ### 卸载
 
