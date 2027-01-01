@@ -779,6 +779,20 @@ const state = {
     recentAutoPlayedIds: [],
     playerHistory: [],
     tracksOrigin: 'playlist',
+    discoverMode: 'browse',
+    discoverSearchScope: 'all',
+    discoverSearchKeyword: '',
+    discoverSearchSongs: [],
+    discoverSongMore: false,
+    discoverSongOffset: 0,
+    discoverSongLoading: false,
+    discoverSearchPlaylists: [],
+    discoverPlaylistMore: false,
+    discoverPlaylistOffset: 0,
+    discoverPlaylistLoading: false,
+    discoverSearchLoading: false,
+    discoverSearchError: '',
+    discoverSearchToken: 0,
     discoverKind: 'recommend',
     discoverCat: '',
     discoverKeyword: '',
@@ -862,7 +876,7 @@ function initializeSettings() {
     } else if (!['player', 'discover', 'together', 'playlists', 'account'].includes(extension_settings[EXTENSION_KEY].activeTab)) {
         extension_settings[EXTENSION_KEY].activeTab = 'player';
     }
-    if (!['playlist', 'tracks', 'search'].includes(extension_settings[EXTENSION_KEY].playerSource)) {
+    if (!['playlist', 'tracks'].includes(extension_settings[EXTENSION_KEY].playerSource)) {
         extension_settings[EXTENSION_KEY].playerSource = 'playlist';
     }
     state.playerSource = extension_settings[EXTENSION_KEY].playerSource;
@@ -1232,9 +1246,9 @@ function activateTab(tab, { persist = true, userInitiated = false } = {}) {
 }
 
 function activatePlayerSource(source, { persist = true } = {}) {
-    const selected = ['playlist', 'tracks', 'search'].includes(source) ? source : 'playlist';
+    const selected = ['playlist', 'tracks'].includes(source) ? source : 'playlist';
     state.playerSource = selected;
-    state.playerSelectionSource = selected === 'search' ? 'search' : 'playlist';
+    state.playerSelectionSource = 'playlist';
     document.querySelectorAll('[data-nmcnative-player-source]').forEach(button => {
         const active = button.dataset.nmcnativePlayerSource === selected;
         button.classList.toggle('active', active);
@@ -1910,8 +1924,8 @@ function renderTargetPlaylistStatus(message) {
     setText(
         'nmcnativeTargetPlaylistStatus',
         message || (state.currentPlaylist
-            ? `已选：${state.currentPlaylist.name || '未命名歌单'}`
-            : '点选下方歌单封面'),
+            ? (state.currentPlaylist.name || '未命名歌单')
+            : '未选择'),
     );
 }
 
@@ -6325,8 +6339,8 @@ async function loadPlayerSong(song, { autoplay = false, queue = null, recordHist
     if (state.playerPlaylistTracks.length) {
         renderPlayerPlaylistTrackChoices();
     }
-    if (state.playerSearchResults.length) {
-        renderPlayerSearchResults();
+    if (state.playerSearchResults.length || state.discoverSearchSongs.length) {
+        renderDiscoverSearchSongs();
     }
     const audio = element('nmcnativePlayerAudio');
     if (!audio) {
@@ -6588,6 +6602,9 @@ async function loadPlayerPlaylistTracks({ silent = false, autoplay = false, play
     renderPlayerPlaylistChoices();
     renderPlayerPlaylistTrackChoices();
     renderDiscoverGrid();
+    if (state.discoverMode === 'search') {
+        renderDiscoverSearchPlaylists();
+    }
     renderDailyHeroCard();
     renderTrackActions();
     renderPlayerProgress();
@@ -6600,7 +6617,7 @@ async function loadPlayerPlaylistTracks({ silent = false, autoplay = false, play
     }
     if (autoplay) {
         if (!state.playerPlaylistTracks.length) {
-            setMessage(`歌单「${playlist?.name || '当前歌单'}」中没有可播放的歌曲。`, 'info');
+            setMessage(`「${playlist?.name || '当前歌单'}」暂无可播曲目`, 'info');
             return;
         }
         const firstTrack = shuffleEnabled()
@@ -6613,7 +6630,7 @@ async function loadPlayerPlaylistTracks({ silent = false, autoplay = false, play
         return;
     }
     if (!silent) {
-        setMessage(`已加载「${playlist?.name || '歌单'}」中的 ${state.playerPlaylistTracks.length} 首歌曲，点击即可播放。`, 'success');
+        setMessage(`已加载「${playlist?.name || '歌单'}」（${state.playerPlaylistTracks.length} 首）`, 'success');
     }
 }
 
@@ -6630,108 +6647,85 @@ async function playSelectedPlayerPlaylistSong() {
     });
 }
 
-async function searchPlayerSongs() {
-    const keyword = element('nmcnativePlayerSearchInput')?.value.trim();
-    if (!keyword) {
-        throw new Error('请输入歌曲、歌手或关键词');
-    }
-    const results = await api('/search-with-lyric', {
-        method: 'POST',
-        body: { keyword, limit: 8 },
-    });
-    state.playerSearchResults = Array.isArray(results) ? results : [];
-    state.playerSelectionSource = 'search';
+function syncSearchSongSelect(songs) {
+    state.playerSearchResults = Array.isArray(songs) ? songs : [];
     const select = element('nmcnativePlayerSearchResults');
     if (!select) {
         return;
     }
-    select.replaceChildren(option('', state.playerSearchResults.length
-        ? '— 选择搜索结果 —'
-        : '— 没有搜索结果 —'));
+    select.replaceChildren(option('', '—'));
     for (const song of state.playerSearchResults) {
         select.append(option(
-            song.id,
+            String(song.id),
             `${song.name}${song.artist ? ` · ${song.artist}` : ''}`,
         ));
     }
-    if (state.playerSearchResults.length) {
-        select.value = state.playerSearchResults[0].id;
+    const currentId = String(state.playerSong?.id || '');
+    if (currentId && state.playerSearchResults.some(item => String(item.id) === currentId)) {
+        select.value = currentId;
+    } else if (state.playerSearchResults.length) {
+        select.value = String(state.playerSearchResults[0].id);
     }
-    renderPlayerSearchResults();
-    setMessage(`找到 ${state.playerSearchResults.length} 首候选歌曲。`, 'success');
 }
 
-function renderPlayerSearchResults() {
-    const list = element('nmcnativePlayerSearchList');
-    const select = element('nmcnativePlayerSearchResults');
-    if (!list || !select) {
-        return;
-    }
-    list.replaceChildren();
-    if (!state.playerSearchResults.length) {
-        const empty = document.createElement('p');
-        empty.className = 'nmcnative-list-empty';
-        empty.textContent = '没有搜索结果';
-        list.append(empty);
-        return;
-    }
+function createDiscoverSongRow(song) {
+    const songId = String(song.id);
     const playingSongId = String(state.playerSong?.id || '');
-    state.playerSearchResults.forEach((song, index) => {
-        const row = document.createElement('button');
-        row.type = 'button';
-        row.className = 'nmcnative-track-choice';
-        row.dataset.songId = String(song.id);
-        row.setAttribute('role', 'option');
-        const isCurrent = playingSongId && String(song.id) === playingSongId;
-        const selected = isCurrent || String(song.id) === String(select.value || '');
-        row.classList.toggle('selected', selected);
-        row.classList.toggle('current', Boolean(isCurrent));
-        row.setAttribute('aria-selected', String(selected));
+    const isCurrent = Boolean(playingSongId && songId === playingSongId);
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'nmcnative-track-choice is-search-song';
+    row.dataset.songId = songId;
+    row.setAttribute('role', 'option');
+    row.classList.toggle('selected', isCurrent);
+    row.classList.toggle('current', isCurrent);
+    row.setAttribute('aria-selected', String(isCurrent));
 
-        const number = createTrackNumberSlot(index);
-        const body = document.createElement('span');
-        body.className = 'nmcnative-track-body';
-        const name = document.createElement('span');
-        name.className = 'nmcnative-track-name';
-        name.textContent = song.name || '未知歌曲';
-        const meta = document.createElement('span');
-        meta.className = 'nmcnative-track-meta';
-        meta.textContent = [song.artist || '未知歌手', song.album || ''].filter(Boolean).join(' · ');
-        const stateLabel = document.createElement('span');
-        stateLabel.className = 'nmcnative-track-state';
-        stateLabel.textContent = formatTrackDuration(song.duration) || (isCurrent ? '播放中' : '');
-        body.append(name, meta);
-        row.append(number, body, stateLabel);
-        row.addEventListener('click', () => {
-            select.value = String(song.id);
-            state.playerSelectionSource = 'search';
-            list.querySelectorAll('.nmcnative-track-choice').forEach(item => {
-                const isSelected = item.dataset.songId === String(song.id);
-                item.classList.toggle('selected', isSelected);
-                item.classList.toggle('current', isSelected);
-                item.setAttribute('aria-selected', String(isSelected));
-            });
-            void loadPlayerSong(song, {
-                autoplay: true,
-                queue: state.playerSearchResults,
-            }).catch(error => {
-                setMessage(error?.message || String(error), 'error');
-            });
+    const thumb = document.createElement('span');
+    thumb.className = 'nmcnative-search-thumb';
+    const art = document.createElement('span');
+    art.className = 'nmcnative-search-thumb-art';
+    renderArtworkSlot(art, song.coverUrl, 'fa-music');
+    const overlay = document.createElement('span');
+    overlay.className = 'nmcnative-search-thumb-state';
+    overlay.setAttribute('aria-hidden', 'true');
+    const playIcon = document.createElement('i');
+    playIcon.className = 'fa-solid fa-play nmcnative-track-play';
+    const eq = document.createElement('span');
+    eq.className = 'nmcnative-eq';
+    eq.append(document.createElement('i'), document.createElement('i'), document.createElement('i'));
+    overlay.append(playIcon, eq);
+    thumb.append(art, overlay);
+
+    const body = document.createElement('span');
+    body.className = 'nmcnative-track-body';
+    const name = document.createElement('span');
+    name.className = 'nmcnative-track-name';
+    name.textContent = song.name || '未知歌曲';
+    const meta = document.createElement('span');
+    meta.className = 'nmcnative-track-meta';
+    meta.textContent = [song.artist || '未知歌手', song.album || ''].filter(Boolean).join(' · ');
+    body.append(name, meta);
+
+    const stateLabel = document.createElement('span');
+    stateLabel.className = 'nmcnative-track-state';
+    stateLabel.textContent = formatTrackDuration(song.duration) || (isCurrent ? '播放中' : '');
+
+    row.append(thumb, body, stateLabel);
+    row.addEventListener('click', () => {
+        const select = element('nmcnativePlayerSearchResults');
+        if (select) {
+            select.value = songId;
+        }
+        state.playerSelectionSource = 'search';
+        void loadPlayerSong(song, {
+            autoplay: true,
+            queue: state.discoverSearchSongs.length ? state.discoverSearchSongs : [song],
+        }).catch(error => {
+            setMessage(error?.message || String(error), 'error');
         });
-        list.append(row);
     });
-}
-
-async function playSelectedPlayerSong() {
-    const songId = element('nmcnativePlayerSearchResults')?.value;
-    const song = state.playerSearchResults.find(item => String(item.id) === String(songId));
-    if (!song) {
-        throw new Error('请先搜索并选择歌曲');
-    }
-    await loadPlayerSong(song, {
-        autoplay: true,
-        queue: state.playerSearchResults,
-    });
+    return row;
 }
 
 async function playCurrentTogetherSong() {
@@ -7006,12 +7000,10 @@ function renderDiscoverChips() {
     if (!row) {
         return;
     }
-    const chips = [];
-    if (state.discoverKind === 'search' && state.discoverKeyword) {
-        chips.push({ key: 'search', label: `“${state.discoverKeyword}”`, active: true, clear: true });
-    }
-    chips.push({ key: 'recommend', label: '推荐', active: state.discoverKind === 'recommend' });
-    chips.push({ key: 'toplist', label: '排行榜', active: state.discoverKind === 'toplist' });
+    const chips = [
+        { key: 'recommend', label: '推荐', active: state.discoverKind === 'recommend' },
+        { key: 'toplist', label: '排行榜', active: state.discoverKind === 'toplist' },
+    ];
     const categories = state.discoverCategories.length ? state.discoverCategories : DISCOVER_FALLBACK_CATEGORIES;
     for (const cat of categories) {
         chips.push({ key: 'category', cat, label: cat, active: state.discoverKind === 'category' && state.discoverCat === cat });
@@ -7024,27 +7016,11 @@ function renderDiscoverChips() {
         button.setAttribute('aria-selected', String(chip.active));
         button.classList.toggle('active', chip.active);
         button.textContent = chip.label;
-        if (chip.clear) {
-            const x = document.createElement('i');
-            x.className = 'fa-solid fa-xmark';
-            x.setAttribute('aria-hidden', 'true');
-            button.append(x);
-            button.title = '清除搜索，回到推荐';
-        }
         button.addEventListener('click', () => {
-            if (chip.clear) {
-                const input = element('nmcnativeDiscoverSearchInput');
-                if (input) {
-                    input.value = '';
-                }
-                void loadDiscover({ kind: 'recommend' });
-                return;
-            }
             if (chip.active && !state.discoverError) {
                 return;
             }
             void loadDiscover({ kind: chip.key, cat: chip.cat || '' });
-            button.scrollIntoView?.({ block: 'nearest', inline: 'center', behavior: 'smooth' });
         });
         return button;
     }));
@@ -7064,10 +7040,10 @@ function renderDailyHeroCard() {
     const isPlayingDaily = isLoaded && state.playerSelectionSource === 'playlist' && Boolean(audio?.src && !audio.paused);
     card.classList.toggle('is-playing', isPlayingDaily);
     const subText = !state.loggedIn
-        ? '扫码登录网易云后，每天早上 6:00 生成你的私人歌单'
+        ? '登录后可用'
         : isLoaded
-            ? `今日共 ${state.playerPlaylistTracks.length} 首专属曲目${isPlayingDaily ? ' · 正在播放' : ''}`
-            : '根据你的听歌口味，每天早上 6:00 更新 30+ 首';
+            ? `${state.playerPlaylistTracks.length} 首${isPlayingDaily ? ' · 播放中' : ''}`
+            : '每日 6:00';
     setText('nmcnativeDailyHeroSub', subText);
     const playBtn = element('nmcnativeDailyPlayBtn');
     const shuffleBtn = element('nmcnativeDailyShuffleBtn');
@@ -7087,7 +7063,7 @@ async function openDailyRecommendation({ autoplay = true, shuffle = false, openT
     if (!state.loggedIn) {
         activateTab('account', { userInitiated: true });
         activateSettingsSubtab('account');
-        setMessage('请先扫码登录网易云账号，再开启每日推荐。', 'info');
+        setMessage('请先扫码登录', 'info');
         return;
     }
     state.playerSelectionSource = 'playlist';
@@ -7095,7 +7071,7 @@ async function openDailyRecommendation({ autoplay = true, shuffle = false, openT
     if (shuffle) {
         setPlayMode('shuffle', { notify: false });
     }
-    await withBusy('正在读取今日推荐曲目...', async () => {
+    await withBusy('正在读取日推...', async () => {
         await loadPlayerPlaylistTracks({
             autoplay,
             playlistId: DAILY_PLAYLIST_ID,
@@ -7213,9 +7189,9 @@ function renderDiscoverGrid() {
         text.className = 'nmcnative-list-empty';
         text.textContent = state.discoverError
             ? (/\(404\)/.test(state.discoverError)
-                ? '后端还是旧版本：把酒馆的黑色窗口关掉重新打开，就能看到歌单了'
-                : `没读到歌单：${state.discoverError}`)
-            : state.discoverKind === 'search' ? '没有找到相关歌单，换个词试试' : '这里暂时没有歌单';
+                ? '请重启酒馆后端以加载新版接口'
+                : state.discoverError)
+            : '暂无歌单';
         empty.append(text);
         if (state.discoverError) {
             const retry = document.createElement('button');
@@ -7234,17 +7210,397 @@ function renderDiscoverGrid() {
     if (more) {
         more.hidden = !(state.discoverMore && state.discoverPlaylists.length);
         more.disabled = state.discoverLoading;
-        more.textContent = state.discoverLoading ? '正在加载…' : '加载更多歌单';
+        more.textContent = state.discoverLoading ? '加载中…' : '加载更多';
     }
 }
 
-function searchDiscoverPlaylists() {
-    const keyword = String(element('nmcnativeDiscoverSearchInput')?.value || '').trim();
-    if (!keyword) {
-        setMessage('先输入想找的歌单关键词，比如“学习”“周杰伦”。', 'info');
+const DISCOVER_ALL_PREVIEW_LIMIT = 6;
+
+function syncDiscoverSearchClearButton() {
+    const clearBtn = element('nmcnativeDiscoverClear');
+    const input = element('nmcnativeDiscoverSearchInput');
+    if (clearBtn) {
+        clearBtn.hidden = !input?.value && state.discoverMode !== 'search';
+    }
+}
+
+function setDiscoverSearchScope(scope) {
+    const next = ['all', 'songs', 'playlists'].includes(scope) ? scope : 'all';
+    state.discoverSearchScope = next;
+    document.querySelectorAll('[data-nmcnative-search-scope]').forEach(btn => {
+        const active = btn.dataset.nmcnativeSearchScope === next;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', String(active));
+    });
+    renderDiscoverSearchView();
+}
+
+function exitDiscoverSearch() {
+    state.discoverSearchToken += 1;
+    state.discoverMode = 'browse';
+    state.discoverSearchLoading = false;
+    state.discoverSongLoading = false;
+    state.discoverPlaylistLoading = false;
+    state.discoverSearchError = '';
+    const input = element('nmcnativeDiscoverSearchInput');
+    if (input) {
+        input.value = '';
+    }
+    syncDiscoverSearchClearButton();
+    const browse = element('nmcnativeDiscoverBrowse');
+    const results = element('nmcnativeDiscoverSearchView');
+    if (browse) {
+        browse.hidden = false;
+    }
+    if (results) {
+        results.hidden = true;
+    }
+    ensureDiscoverLoaded();
+}
+
+async function fetchDiscoverSearch({ keyword, type = 'all', offset = 0 }) {
+    const params = new URLSearchParams({
+        keyword,
+        type,
+        offset: String(offset),
+    });
+    try {
+        return await api(`/discover/search?${params.toString()}`);
+    } catch (error) {
+        if (!/\(404\)/.test(String(error?.message || ''))) {
+            throw error;
+        }
+        const wantSongs = (type === 'all' || type === 'songs') && offset === 0;
+        const wantPlaylists = type === 'all' || type === 'playlists';
+        const [songsSettled, playlistsSettled] = await Promise.allSettled([
+            wantSongs
+                ? api('/search-with-lyric', { method: 'POST', body: { keyword, limit: 10 } })
+                : Promise.resolve([]),
+            wantPlaylists
+                ? api(`/discover/playlists?${new URLSearchParams({ kind: 'search', keyword, offset: String(offset) }).toString()}`)
+                : Promise.resolve({ playlists: [], more: false }),
+        ]);
+        if (songsSettled.status === 'rejected' && playlistsSettled.status === 'rejected') {
+            throw songsSettled.reason || playlistsSettled.reason || error;
+        }
+        const songs = songsSettled.status === 'fulfilled' && Array.isArray(songsSettled.value)
+            ? songsSettled.value
+            : [];
+        const plData = playlistsSettled.status === 'fulfilled' ? playlistsSettled.value : {};
+        return {
+            keyword,
+            type,
+            songs,
+            songMore: false,
+            nextSongOffset: songs.length,
+            playlists: Array.isArray(plData?.playlists) ? plData.playlists : [],
+            playlistMore: plData?.more === true,
+            nextPlaylistOffset: Number(plData?.nextOffset) || 0,
+        };
+    }
+}
+
+function renderDiscoverSearchSongs() {
+    const list = element('nmcnativePlayerSearchList');
+    const moreBtn = element('nmcnativeSearchMoreSongs');
+    const allBtn = element('nmcnativeSearchAllSongs');
+    const playAllBtn = element('nmcnativeSearchPlayAll');
+    if (!list) {
         return;
     }
-    void loadDiscover({ kind: 'search', keyword });
+    const scope = state.discoverSearchScope;
+    const totalLoaded = state.discoverSearchSongs.length;
+    const visibleSongs = scope === 'all'
+        ? state.discoverSearchSongs.slice(0, DISCOVER_ALL_PREVIEW_LIMIT)
+        : state.discoverSearchSongs;
+    list.replaceChildren();
+    if (visibleSongs.length) {
+        list.append(...visibleSongs.map(createDiscoverSongRow));
+    } else if (state.discoverSearchLoading || state.discoverSongLoading) {
+        for (let idx = 0; idx < 4; idx += 1) {
+            const sk = document.createElement('div');
+            sk.className = 'nmcnative-search-song-skeleton';
+            sk.setAttribute('aria-hidden', 'true');
+            list.append(sk);
+        }
+    } else if (scope === 'songs') {
+        const empty = document.createElement('p');
+        empty.className = 'nmcnative-list-empty';
+        empty.textContent = '无匹配单曲';
+        list.append(empty);
+    }
+    if (playAllBtn) {
+        playAllBtn.hidden = totalLoaded === 0;
+    }
+    if (allBtn) {
+        allBtn.hidden = !(scope === 'all' && (totalLoaded > DISCOVER_ALL_PREVIEW_LIMIT || state.discoverSongMore));
+    }
+    if (moreBtn) {
+        moreBtn.hidden = !(scope === 'songs' && state.discoverSongMore && totalLoaded > 0);
+        moreBtn.disabled = state.discoverSongLoading;
+        moreBtn.textContent = state.discoverSongLoading ? '加载中…' : '加载更多';
+    }
+}
+
+function renderDiscoverSearchPlaylists() {
+    const grid = element('nmcnativeSearchPlaylistGrid');
+    const moreBtn = element('nmcnativeSearchMorePlaylists');
+    const allBtn = element('nmcnativeSearchAllPlaylists');
+    if (!grid) {
+        return;
+    }
+    const scope = state.discoverSearchScope;
+    const totalLoaded = state.discoverSearchPlaylists.length;
+    const visiblePlaylists = scope === 'all'
+        ? state.discoverSearchPlaylists.slice(0, DISCOVER_ALL_PREVIEW_LIMIT)
+        : state.discoverSearchPlaylists;
+    grid.replaceChildren();
+    if (visiblePlaylists.length) {
+        grid.append(...visiblePlaylists.map(createDiscoverCard));
+    } else if (state.discoverSearchLoading || state.discoverPlaylistLoading) {
+        for (let idx = 0; idx < 3; idx += 1) {
+            const skeleton = document.createElement('span');
+            skeleton.className = 'nmcnative-discover-card is-skeleton';
+            skeleton.setAttribute('aria-hidden', 'true');
+            const cover = document.createElement('span');
+            cover.className = 'nmcnative-discover-cover';
+            const line = document.createElement('span');
+            line.className = 'nmcnative-discover-skeleton-line';
+            skeleton.append(cover, line);
+            grid.append(skeleton);
+        }
+    } else if (scope === 'playlists') {
+        const empty = document.createElement('div');
+        empty.className = 'nmcnative-discover-empty';
+        const text = document.createElement('p');
+        text.className = 'nmcnative-list-empty';
+        text.textContent = '无匹配歌单';
+        empty.append(text);
+        grid.append(empty);
+    }
+    if (allBtn) {
+        allBtn.hidden = !(scope === 'all' && (totalLoaded > DISCOVER_ALL_PREVIEW_LIMIT || state.discoverPlaylistMore));
+    }
+    if (moreBtn) {
+        moreBtn.hidden = !(scope === 'playlists' && state.discoverPlaylistMore && totalLoaded > 0);
+        moreBtn.disabled = state.discoverPlaylistLoading;
+        moreBtn.textContent = state.discoverPlaylistLoading ? '加载中…' : '加载更多';
+    }
+}
+
+function renderDiscoverSearchView() {
+    const browse = element('nmcnativeDiscoverBrowse');
+    const results = element('nmcnativeDiscoverSearchView');
+    if (!browse || !results) {
+        return;
+    }
+    const inSearch = state.discoverMode === 'search';
+    browse.hidden = inSearch;
+    results.hidden = !inSearch;
+    syncDiscoverSearchClearButton();
+    if (!inSearch) {
+        return;
+    }
+    const scope = state.discoverSearchScope;
+    const hasSongs = state.discoverSearchSongs.length > 0;
+    const hasPlaylists = state.discoverSearchPlaylists.length > 0;
+    const loading = state.discoverSearchLoading;
+    const emptyBox = element('nmcnativeSearchEmpty');
+    const songsSection = element('nmcnativeSearchSongsSection');
+    const playlistsSection = element('nmcnativeSearchPlaylistsSection');
+
+    const totalEmpty = !loading && (state.discoverSearchError || (!hasSongs && !hasPlaylists));
+    if (emptyBox) {
+        emptyBox.hidden = !totalEmpty;
+        emptyBox.replaceChildren();
+        if (totalEmpty) {
+            const p = document.createElement('p');
+            p.className = 'nmcnative-list-empty';
+            p.textContent = state.discoverSearchError || '无搜索结果';
+            emptyBox.append(p);
+            if (state.discoverSearchError) {
+                const retry = document.createElement('button');
+                retry.type = 'button';
+                retry.className = 'nmcnative-discover-more';
+                retry.textContent = '重试';
+                retry.addEventListener('click', () => {
+                    void runDiscoverSearch(state.discoverSearchKeyword);
+                });
+                emptyBox.append(retry);
+            }
+        }
+    }
+
+    if (songsSection) {
+        songsSection.hidden = totalEmpty
+            || scope === 'playlists'
+            || (scope === 'all' && !loading && !hasSongs);
+    }
+    if (playlistsSection) {
+        playlistsSection.hidden = totalEmpty
+            || scope === 'songs'
+            || (scope === 'all' && !loading && !hasPlaylists);
+    }
+
+    renderDiscoverSearchSongs();
+    renderDiscoverSearchPlaylists();
+}
+
+async function runDiscoverSearch(rawKeyword = undefined) {
+    const input = element('nmcnativeDiscoverSearchInput');
+    const keyword = String(rawKeyword ?? input?.value ?? '').trim();
+    if (!keyword) {
+        if (state.discoverMode === 'search') {
+            exitDiscoverSearch();
+        } else {
+            input?.focus();
+        }
+        return;
+    }
+    if (input && input.value.trim() !== keyword) {
+        input.value = keyword;
+    }
+    const token = ++state.discoverSearchToken;
+    state.discoverMode = 'search';
+    state.discoverSearchKeyword = keyword;
+    state.discoverSearchSongs = [];
+    state.discoverSongMore = false;
+    state.discoverSongOffset = 0;
+    state.discoverSearchPlaylists = [];
+    state.discoverPlaylistMore = false;
+    state.discoverPlaylistOffset = 0;
+    state.discoverSearchError = '';
+    state.discoverSearchLoading = true;
+    syncSearchSongSelect([]);
+    document.querySelectorAll('[data-nmcnative-search-scope]').forEach(btn => {
+        const active = btn.dataset.nmcnativeSearchScope === state.discoverSearchScope;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', String(active));
+    });
+    renderDiscoverSearchView();
+
+    try {
+        const result = await fetchDiscoverSearch({ keyword, type: 'all', offset: 0 });
+        if (token !== state.discoverSearchToken) {
+            return;
+        }
+        const seenSongs = new Set();
+        for (const song of Array.isArray(result?.songs) ? result.songs : []) {
+            const id = String(song?.id || '');
+            if (!id || seenSongs.has(id)) {
+                continue;
+            }
+            seenSongs.add(id);
+            state.discoverSearchSongs.push(song);
+        }
+        state.discoverSongMore = result?.songMore === true;
+        state.discoverSongOffset = Number(result?.nextSongOffset) || state.discoverSearchSongs.length;
+
+        const seenPlaylists = new Set();
+        for (const pl of Array.isArray(result?.playlists) ? result.playlists : []) {
+            const id = String(pl?.id || '');
+            if (!id || seenPlaylists.has(id)) {
+                continue;
+            }
+            seenPlaylists.add(id);
+            state.discoverSearchPlaylists.push(pl);
+            state.discoverCache.set(id, pl);
+        }
+        state.discoverPlaylistMore = result?.playlistMore === true;
+        state.discoverPlaylistOffset = Number(result?.nextPlaylistOffset) || state.discoverSearchPlaylists.length;
+        syncSearchSongSelect(state.discoverSearchSongs);
+    } catch (error) {
+        if (token !== state.discoverSearchToken) {
+            return;
+        }
+        state.discoverSearchError = error?.message || String(error);
+    } finally {
+        if (token === state.discoverSearchToken) {
+            state.discoverSearchLoading = false;
+            renderDiscoverSearchView();
+        }
+    }
+}
+
+async function loadMoreDiscoverSearch(target) {
+    const token = state.discoverSearchToken;
+    const keyword = state.discoverSearchKeyword;
+    if (!keyword || state.discoverMode !== 'search') {
+        return;
+    }
+    if (target === 'songs') {
+        if (state.discoverSongLoading || !state.discoverSongMore) {
+            return;
+        }
+        state.discoverSongLoading = true;
+        renderDiscoverSearchSongs();
+        try {
+            const result = await fetchDiscoverSearch({
+                keyword,
+                type: 'songs',
+                offset: state.discoverSongOffset,
+            });
+            if (token !== state.discoverSearchToken) {
+                return;
+            }
+            const seen = new Set(state.discoverSearchSongs.map(item => String(item.id)));
+            for (const song of Array.isArray(result?.songs) ? result.songs : []) {
+                const id = String(song?.id || '');
+                if (!id || seen.has(id)) {
+                    continue;
+                }
+                seen.add(id);
+                state.discoverSearchSongs.push(song);
+            }
+            state.discoverSongMore = result?.songMore === true;
+            state.discoverSongOffset = Number(result?.nextSongOffset) || state.discoverSearchSongs.length;
+            syncSearchSongSelect(state.discoverSearchSongs);
+        } catch (error) {
+            setMessage(error?.message || String(error), 'error');
+        } finally {
+            if (token === state.discoverSearchToken) {
+                state.discoverSongLoading = false;
+                renderDiscoverSearchSongs();
+            }
+        }
+        return;
+    }
+    if (target === 'playlists') {
+        if (state.discoverPlaylistLoading || !state.discoverPlaylistMore) {
+            return;
+        }
+        state.discoverPlaylistLoading = true;
+        renderDiscoverSearchPlaylists();
+        try {
+            const result = await fetchDiscoverSearch({
+                keyword,
+                type: 'playlists',
+                offset: state.discoverPlaylistOffset,
+            });
+            if (token !== state.discoverSearchToken) {
+                return;
+            }
+            const seen = new Set(state.discoverSearchPlaylists.map(item => String(item.id)));
+            for (const pl of Array.isArray(result?.playlists) ? result.playlists : []) {
+                const id = String(pl?.id || '');
+                if (!id || seen.has(id)) {
+                    continue;
+                }
+                seen.add(id);
+                state.discoverSearchPlaylists.push(pl);
+                state.discoverCache.set(id, pl);
+            }
+            state.discoverPlaylistMore = result?.playlistMore === true;
+            state.discoverPlaylistOffset = Number(result?.nextPlaylistOffset) || state.discoverSearchPlaylists.length;
+        } catch (error) {
+            setMessage(error?.message || String(error), 'error');
+        } finally {
+            if (token === state.discoverSearchToken) {
+                state.discoverPlaylistLoading = false;
+                renderDiscoverSearchPlaylists();
+            }
+        }
+    }
 }
 
 function isSongLiked(songId) {
@@ -7336,8 +7692,8 @@ async function toggleLikeCurrentSong() {
         }
         setMessage(
             nextLiked
-                ? `已把《${song.name || '这首歌'}》收藏到「我喜欢的音乐」。`
-                : `已把《${song.name || '这首歌'}》移出「我喜欢的音乐」。`,
+                ? `已喜欢《${song.name || '当前歌曲'}》`
+                : `已取消喜欢《${song.name || '当前歌曲'}》`,
             'success',
         );
     } finally {
@@ -10900,28 +11256,62 @@ function injectStyles() {
             display: block;
         }
 
-        /* Dedicated Tab 2: Discover (Daily Recommendation Hero + Playlist Plaza) */
+        /* Dedicated Tab 2: Discover (Unified Search + Compact Daily Hero + Playlist Plaza) */
+        .nmcnative-app-core .nmcnative-discover-searchbar {
+            margin-bottom: 11px;
+        }
+        .nmcnative-app-core .nmcnative-search-bar input[type="search"]::-webkit-search-cancel-button {
+            -webkit-appearance: none;
+            display: none;
+        }
+        .nmcnative-app-core .nmcnative-search-clear {
+            appearance: none;
+            flex: 0 0 auto;
+            width: 22px;
+            height: 22px;
+            min-height: 22px !important;
+            padding: 0 !important;
+            border: none !important;
+            border-radius: 50% !important;
+            background: var(--nmc-fill-hover) !important;
+            color: var(--nmc-sub) !important;
+            font-size: .68rem !important;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+        }
+        .nmcnative-app-core .nmcnative-search-clear[hidden] {
+            display: none !important;
+        }
+        .nmcnative-app-core .nmcnative-search-clear:hover {
+            color: var(--nmc-ink) !important;
+        }
+        .nmcnative-app-core .nmcnative-discover-browse[hidden],
+        .nmcnative-app-core .nmcnative-discover-results[hidden],
+        .nmcnative-app-core .nmcnative-search-group[hidden],
+        .nmcnative-app-core .nmcnative-discover-empty[hidden],
+        .nmcnative-app-core .nmcnative-link-btn[hidden] {
+            display: none !important;
+        }
         .nmcnative-app-core .nmcnative-daily-hero {
             position: relative;
-            margin: 2px 0 16px;
-            padding: 15px 16px 14px;
-            border-radius: 18px;
-            background: linear-gradient(138deg, var(--nmc-rose) 0%, color-mix(in srgb, var(--nmc-rose) 74%, #ff7a59) 100%);
-            color: #ffffff;
-            box-shadow: 0 10px 24px -10px color-mix(in srgb, var(--nmc-rose) 58%, transparent);
-            overflow: hidden;
-        }
-        .nmcnative-app-core .nmcnative-daily-hero-main {
             display: flex;
             align-items: center;
-            gap: 13px;
-            margin-bottom: 13px;
+            gap: 11px;
+            margin: 0 0 13px;
+            padding: 11px 12px;
+            border-radius: 16px;
+            background: linear-gradient(138deg, var(--nmc-rose) 0%, color-mix(in srgb, var(--nmc-rose) 74%, #ff7a59) 100%);
+            color: #ffffff;
+            box-shadow: 0 10px 22px -12px color-mix(in srgb, var(--nmc-rose) 58%, transparent);
+            overflow: hidden;
         }
         .nmcnative-app-core .nmcnative-daily-cal {
             flex: 0 0 auto;
-            width: 52px;
-            height: 54px;
-            border-radius: 13px;
+            width: 44px;
+            height: 44px;
+            border-radius: 11px;
             background: rgba(255, 255, 255, .18);
             backdrop-filter: blur(8px);
             -webkit-backdrop-filter: blur(8px);
@@ -10933,14 +11323,14 @@ function injectStyles() {
             color: #ffffff;
         }
         .nmcnative-app-core .nmcnative-daily-cal-month {
-            font-size: .56rem;
+            font-size: .52rem;
             font-weight: 700;
-            letter-spacing: 0.1em;
+            letter-spacing: 0.09em;
             line-height: 1;
             opacity: .88;
         }
         .nmcnative-app-core .nmcnative-daily-cal-day {
-            font-size: 1.32rem;
+            font-size: 1.14rem;
             font-weight: 800;
             letter-spacing: -0.03em;
             line-height: 1.05;
@@ -10952,74 +11342,175 @@ function injectStyles() {
         }
         .nmcnative-app-core .nmcnative-daily-title {
             margin: 0;
-            font-size: 1.08rem;
+            font-size: .96rem;
             font-weight: 700;
             letter-spacing: -0.02em;
             color: #ffffff;
             line-height: 1.2;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
         .nmcnative-app-core .nmcnative-daily-sub {
-            margin: 4px 0 0;
-            font-size: .74rem;
-            line-height: 1.38;
+            margin: 2px 0 0;
+            font-size: .7rem;
+            line-height: 1.3;
             color: rgba(255, 255, 255, .86);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
         .nmcnative-app-core .nmcnative-daily-actions {
+            flex: 0 0 auto;
             display: flex;
             align-items: center;
-            gap: 7px;
+            gap: 5px;
         }
         .nmcnative-app-core .nmcnative-daily-btn {
             appearance: none;
-            height: 32px;
-            min-height: 32px;
-            padding: 0 12px;
+            height: 30px;
+            min-height: 30px;
+            padding: 0 11px;
             border: none !important;
             border-radius: 999px;
             background: rgba(255, 255, 255, .2) !important;
             color: #ffffff !important;
             font-family: inherit;
-            font-size: .75rem;
+            font-size: .74rem;
             font-weight: 600;
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            gap: 5px;
+            gap: 4px;
             white-space: nowrap;
             cursor: pointer;
             transition: background .15s ease, transform .12s ease, opacity .15s ease;
+        }
+        .nmcnative-app-core .nmcnative-daily-btn.is-icon {
+            width: 30px;
+            padding: 0;
+            font-size: .72rem;
         }
         .nmcnative-app-core .nmcnative-daily-btn:hover:not(:disabled) {
             background: rgba(255, 255, 255, .3) !important;
         }
         .nmcnative-app-core .nmcnative-daily-btn:active:not(:disabled) {
-            transform: scale(.96);
+            transform: scale(.95);
         }
         .nmcnative-app-core .nmcnative-daily-btn:disabled {
             opacity: .55;
             cursor: default;
         }
         .nmcnative-app-core .nmcnative-daily-btn.is-primary {
-            flex: 1 1 auto;
             background: #ffffff !important;
             color: var(--nmc-rose) !important;
-            box-shadow: 0 4px 12px rgba(0, 0, 0, .14);
+            box-shadow: 0 4px 10px rgba(0, 0, 0, .13);
         }
         .nmcnative-app-core .nmcnative-daily-btn.is-primary:hover:not(:disabled) {
             background: rgba(255, 255, 255, .92) !important;
         }
         .nmcnative-app-core .nmcnative-daily-btn.is-primary i {
+            font-size: .64rem;
+        }
+        .nmcnative-app-core .nmcnative-search-scope-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin: 0 0 10px;
+        }
+        .nmcnative-app-core .nmcnative-search-group + .nmcnative-search-group {
+            margin-top: 14px;
+            padding-top: 12px;
+            border-top: 0.5px solid var(--nmc-hairline);
+        }
+        .nmcnative-app-core .nmcnative-search-group-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 6px;
+        }
+        .nmcnative-app-core .nmcnative-search-group-title {
+            font-size: .84rem;
+            font-weight: 700;
+            letter-spacing: -0.015em;
+            color: var(--nmc-ink);
+        }
+        .nmcnative-app-core .nmcnative-search-group-actions {
+            display: inline-flex;
+            align-items: center;
+            gap: 2px;
+        }
+        .nmcnative-app-core .nmcnative-search-group-head .nmcnative-link-btn i {
+            font-size: .64rem;
+            margin-left: 2px;
+        }
+        .nmcnative-app-core .nmcnative-search-song-list {
+            max-height: none;
+            overflow: visible;
+        }
+        .nmcnative-app-core .nmcnative-track-choice.is-search-song {
+            grid-template-columns: 38px minmax(0, 1fr) auto;
+            min-height: 48px;
+            padding: 6px 8px;
+        }
+        .nmcnative-app-core .nmcnative-track-choice.is-search-song::after {
+            left: 56px;
+        }
+        .nmcnative-app-core .nmcnative-search-thumb {
+            position: relative;
+            width: 38px;
+            height: 38px;
+            border-radius: 9px;
+            overflow: hidden;
+            background: var(--nmc-placeholder-art);
+            color: var(--nmc-placeholder-fg);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: .85rem;
+        }
+        .nmcnative-app-core .nmcnative-search-thumb-art {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .nmcnative-app-core .nmcnative-search-thumb-art img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+        }
+        .nmcnative-app-core .nmcnative-search-thumb-state {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(0, 0, 0, .38);
+            opacity: 0;
+            transition: opacity .15s ease;
+        }
+        .nmcnative-app-core .nmcnative-track-choice.is-search-song:hover .nmcnative-search-thumb-state,
+        .nmcnative-app-core .nmcnative-track-choice.is-search-song.current .nmcnative-search-thumb-state {
+            opacity: 1;
+        }
+        .nmcnative-app-core .nmcnative-track-choice.is-search-song:hover:not(.current) .nmcnative-search-thumb-state .nmcnative-track-play {
+            color: #ffffff;
             font-size: .68rem;
         }
-        .nmcnative-app-core .nmcnative-daily-btn.is-ghost {
-            padding: 0 10px;
-            background: rgba(0, 0, 0, .14) !important;
+        .nmcnative-app-core .nmcnative-track-choice.is-search-song.current .nmcnative-search-thumb-state .nmcnative-eq i {
+            background: #ffffff;
         }
-        .nmcnative-app-core .nmcnative-daily-btn.is-ghost:hover:not(:disabled) {
-            background: rgba(0, 0, 0, .24) !important;
-        }
-        .nmcnative-app-core .nmcnative-daily-btn.is-ghost i {
-            font-size: .66rem;
+        .nmcnative-app-core .nmcnative-search-song-skeleton {
+            height: 44px;
+            margin: 4px 0;
+            border-radius: 10px;
+            background: var(--nmc-fill);
+            animation: nmcnative-skeleton 1.1s ease-in-out infinite alternate;
         }
 
         /* Discover: chips + cover grid (NetEase mobile style) */
@@ -11367,6 +11858,9 @@ function injectStyles() {
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
+        }
+        .nmcnative-app-core .nmcnative-song-artist:empty {
+            display: none;
         }
 
         /* Slim Apple Music Scrubber */
@@ -14071,26 +14565,26 @@ function panelHtml() {
                     <div class="nmcnative-st-checks">
                         <label class="checkbox_label" for="nmcnativeOptFloatingBall">
                             <input id="nmcnativeOptFloatingBall" type="checkbox">
-                            <span>启用桌面音乐悬浮球（可拖动迷你胶囊，点击展开美化悬浮窗）</span>
+                            <span>桌面音乐悬浮球</span>
                         </label>
                         <label class="checkbox_label" for="nmcnativeOptQrEntry">
                             <input id="nmcnativeOptQrEntry" type="checkbox">
-                            <span>在输入框上方（QR 快捷栏）显示音乐入口</span>
+                            <span>输入框上方入口</span>
                         </label>
                         <label class="checkbox_label" for="nmcnativeOptWandEntry">
                             <input id="nmcnativeOptWandEntry" type="checkbox">
-                            <span>在魔法棒菜单（扩展菜单）显示音乐入口</span>
+                            <span>扩展菜单入口</span>
                         </label>
                         <label class="checkbox_label" for="nmcnativeOptInlinePanel">
                             <input id="nmcnativeOptInlinePanel" type="checkbox">
-                            <span>在当前插件栏内嵌显示操作面板</span>
+                            <span>侧栏内嵌面板</span>
                         </label>
                     </div>
 
                     <audio id="nmcnativePlayerAudio" preload="metadata"></audio>
 
                     <div id="nmcnativeDockedNotice" class="nmcnative-st-docked-notice" hidden>
-                        <span>音乐面板正在悬浮窗中运行</span>
+                        <span>正在悬浮窗中运行</span>
                         <div id="nmcnativeDockBackBtn" class="menu_button interactable" tabindex="0" role="button">收回此处</div>
                     </div>
 
@@ -14100,8 +14594,8 @@ function panelHtml() {
                     <div class="nmcnative-viewport">
                         <div id="nmcnativeOnboardingCard" class="nmcnative-onboarding">
                             <div class="nmcnative-onboarding-copy">
-                                <p class="nmcnative-onboarding-title">登录网易云音乐</p>
-                                <p class="nmcnative-onboarding-desc">手机扫码即可同步歌单与播放曲库</p>
+                                <p class="nmcnative-onboarding-title">登录网易云</p>
+                                <p class="nmcnative-onboarding-desc">扫码同步歌单与曲库</p>
                             </div>
                             <button id="nmcnativeQuickQrLogin" class="nmcnative-btn-ink" type="button">扫码登录</button>
                         </div>
@@ -14127,7 +14621,7 @@ function panelHtml() {
                                     <div class="nmcnative-title-row">
                                         <p id="nmcnativePlayerSong" class="nmcnative-song-title">未在播放</p>
                                     </div>
-                                    <p id="nmcnativePlayerArtist" class="nmcnative-song-artist">轻点播放键旁「歌单」选择歌单即可自动播放</p>
+                                    <p id="nmcnativePlayerArtist" class="nmcnative-song-artist"></p>
                                 </div>
                                 <div class="nmcnative-seek-row">
                                     <input id="nmcnativePlayerSeek" type="range" min="0" max="0" step="0.1" value="0" aria-label="播放进度">
@@ -14161,10 +14655,9 @@ function panelHtml() {
 
                             <div id="nmcnativePlaylistDrawer" class="nmcnative-playlist-drawer" hidden>
                                 <div class="nmcnative-drawer-head">
-                                    <div class="nmcnative-source-switch" role="tablist" aria-label="歌单与点歌">
-                                        <button id="nmcnativeSourcePlaylist" class="nmcnative-source-button active" type="button" data-nmcnative-player-source="playlist" aria-selected="true">我的歌单</button>
+                                    <div class="nmcnative-source-switch" role="tablist" aria-label="歌单与曲目">
+                                        <button id="nmcnativeSourcePlaylist" class="nmcnative-source-button active" type="button" data-nmcnative-player-source="playlist" aria-selected="true">歌单</button>
                                         <button id="nmcnativeSourceTracks" class="nmcnative-source-button" type="button" data-nmcnative-player-source="tracks" aria-selected="false">曲目</button>
-                                        <button id="nmcnativeSourceSearch" class="nmcnative-source-button" type="button" data-nmcnative-player-source="search" aria-selected="false">搜歌</button>
                                     </div>
                                     <div class="nmcnative-drawer-actions">
                                         <button id="nmcnativeRefreshPlayerPlaylists" class="nmcnative-drawer-icon-btn" type="button" title="刷新歌单列表" aria-label="刷新歌单列表"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i></button>
@@ -14192,7 +14685,7 @@ function panelHtml() {
                                             <span id="nmcnativePlayerTrackSummary" class="nmcnative-tracklist-title">全部歌单</span>
                                         </button>
                                         <div id="nmcnativePlayerTrackSearchField" class="nmcnative-inline-filter" hidden>
-                                            <input id="nmcnativePlayerTrackSearch" type="search" placeholder="搜索歌单内曲目" aria-label="筛选歌曲">
+                                            <input id="nmcnativePlayerTrackSearch" type="search" placeholder="筛选曲目" aria-label="筛选歌曲">
                                         </div>
                                     </div>
                                     <div id="nmcnativeTrackActions" class="nmcnative-track-actions" hidden>
@@ -14200,25 +14693,11 @@ function panelHtml() {
                                         <button id="nmcnativeTracksShuffle" class="nmcnative-track-action" type="button"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 14 4 4-4 4"/><path d="m18 2 4 4-4 4"/><path d="M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22"/><path d="M2 6h1.9c1.5 0 2.9.9 3.6 2.2"/><path d="M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8"/></svg><span>随机播放</span></button>
                                     </div>
                                     <div id="nmcnativePlayerTrackList" class="nmcnative-track-list" role="listbox" aria-label="歌单歌曲">
-                                        <p class="nmcnative-list-empty">先在「歌单」中选择一个歌单</p>
+                                        <p class="nmcnative-list-empty">先选择歌单</p>
                                     </div>
                                     <select id="nmcnativePlayerPlaylistTrack" hidden aria-hidden="true">
                                         <option value="">— 先读取歌单 —</option>
                                     </select>
-                                </div>
-
-                                <div data-nmcnative-player-source-panel="search" data-active="false">
-                                    <div class="nmcnative-search-bar">
-                                        <i class="fa-solid fa-magnifying-glass nmcnative-search-icon" aria-hidden="true"></i>
-                                        <input id="nmcnativePlayerSearchInput" type="search" placeholder="搜索歌曲、歌手或专辑" aria-label="搜索歌曲关键词">
-                                        <button id="nmcnativePlayerSearch" class="nmcnative-search-submit" type="button">搜索</button>
-                                    </div>
-                                    <select id="nmcnativePlayerSearchResults" hidden aria-hidden="true">
-                                        <option value="">— 先搜索歌曲 —</option>
-                                    </select>
-                                    <div id="nmcnativePlayerSearchList" class="nmcnative-track-list" role="listbox" aria-label="搜索结果">
-                                        <p class="nmcnative-list-empty">输入关键词搜索曲库</p>
-                                    </div>
                                 </div>
                             </div>
 
@@ -14288,41 +14767,77 @@ function panelHtml() {
                         </section>
 
                         <section id="nmcnativeDiscoverSection" class="nmcnative-section" data-nmcnative-panel="discover" data-active="false">
-                            <div id="nmcnativeDailyHero" class="nmcnative-daily-hero">
-                                <div class="nmcnative-daily-hero-main">
+                            <div class="nmcnative-search-bar nmcnative-discover-searchbar">
+                                <i class="fa-solid fa-magnifying-glass nmcnative-search-icon" aria-hidden="true"></i>
+                                <input id="nmcnativeDiscoverSearchInput" type="search" placeholder="搜索歌曲、歌单" aria-label="搜索歌曲或歌单">
+                                <button id="nmcnativeDiscoverClear" class="nmcnative-search-clear" type="button" title="清除" aria-label="清除搜索" hidden><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+                                <button id="nmcnativeDiscoverSearch" class="nmcnative-search-submit" type="button">搜索</button>
+                            </div>
+
+                            <div id="nmcnativeDiscoverBrowse" class="nmcnative-discover-browse">
+                                <div id="nmcnativeDailyHero" class="nmcnative-daily-hero">
                                     <div class="nmcnative-daily-cal" aria-hidden="true">
                                         <span id="nmcnativeDailyMonth" class="nmcnative-daily-cal-month">JAN</span>
                                         <span id="nmcnativeDailyDay" class="nmcnative-daily-cal-day">01</span>
                                     </div>
                                     <div class="nmcnative-daily-copy">
                                         <h4 class="nmcnative-daily-title">每日推荐</h4>
-                                        <p id="nmcnativeDailyHeroSub" class="nmcnative-daily-sub">根据你的听歌口味，每天早上 6:00 更新 30+ 首</p>
+                                        <p id="nmcnativeDailyHeroSub" class="nmcnative-daily-sub">每日 6:00</p>
+                                    </div>
+                                    <div class="nmcnative-daily-actions">
+                                        <button id="nmcnativeDailyPlayBtn" class="nmcnative-daily-btn is-primary" type="button" title="播放每日推荐"><i class="fa-solid fa-play" aria-hidden="true"></i><span>播放</span></button>
+                                        <button id="nmcnativeDailyShuffleBtn" class="nmcnative-daily-btn is-icon" type="button" title="随机播放" aria-label="随机播放"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 14 4 4-4 4"/><path d="m18 2 4 4-4 4"/><path d="M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22"/><path d="M2 6h1.9c1.5 0 2.9.9 3.6 2.2"/><path d="M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8"/></svg></button>
+                                        <button id="nmcnativeDailyPeekBtn" class="nmcnative-daily-btn is-icon" type="button" title="查看曲目" aria-label="查看曲目"><i class="fa-solid fa-list-ul" aria-hidden="true"></i></button>
                                     </div>
                                 </div>
-                                <div class="nmcnative-daily-actions">
-                                    <button id="nmcnativeDailyPlayBtn" class="nmcnative-daily-btn is-primary" type="button"><i class="fa-solid fa-play" aria-hidden="true"></i><span>播放今日日推</span></button>
-                                    <button id="nmcnativeDailyShuffleBtn" class="nmcnative-daily-btn" type="button" title="随机打乱播放今日日推"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 14 4 4-4 4"/><path d="m18 2 4 4-4 4"/><path d="M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22"/><path d="M2 6h1.9c1.5 0 2.9.9 3.6 2.2"/><path d="M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8"/></svg><span>随机</span></button>
-                                    <button id="nmcnativeDailyPeekBtn" class="nmcnative-daily-btn is-ghost" type="button" title="查看今日推荐曲目列表"><span>曲目</span><i class="fa-solid fa-angle-right" aria-hidden="true"></i></button>
-                                </div>
-                            </div>
 
-                            <div class="nmcnative-discover-Plaza">
-                                <div class="nmcnative-search-bar">
-                                    <i class="fa-solid fa-magnifying-glass nmcnative-search-icon" aria-hidden="true"></i>
-                                    <input id="nmcnativeDiscoverSearchInput" type="search" placeholder="搜歌单：学习、夜晚、周杰伦…" aria-label="搜索歌单">
-                                    <button id="nmcnativeDiscoverSearch" class="nmcnative-search-submit" type="button">搜索</button>
-                                </div>
                                 <div id="nmcnativeDiscoverChips" class="nmcnative-chip-row" role="tablist" aria-label="歌单分类"></div>
                                 <div id="nmcnativeDiscoverGrid" class="nmcnative-discover-grid" role="list" aria-label="发现歌单"></div>
-                                <button id="nmcnativeDiscoverMore" class="nmcnative-discover-more" type="button" hidden>加载更多歌单</button>
+                                <button id="nmcnativeDiscoverMore" class="nmcnative-discover-more" type="button" hidden>加载更多</button>
+                            </div>
+
+                            <div id="nmcnativeDiscoverSearchView" class="nmcnative-discover-results" hidden>
+                                <div class="nmcnative-search-scope-bar">
+                                    <div class="nmcnative-source-switch" role="tablist" aria-label="搜索范围">
+                                        <button class="nmcnative-source-button active" type="button" data-nmcnative-search-scope="all" aria-selected="true">全部</button>
+                                        <button class="nmcnative-source-button" type="button" data-nmcnative-search-scope="songs" aria-selected="false">单曲</button>
+                                        <button class="nmcnative-source-button" type="button" data-nmcnative-search-scope="playlists" aria-selected="false">歌单</button>
+                                    </div>
+                                    <button id="nmcnativeDiscoverBack" class="nmcnative-link-btn" type="button">返回</button>
+                                </div>
+
+                                <div id="nmcnativeSearchEmpty" class="nmcnative-discover-empty" hidden></div>
+
+                                <div id="nmcnativeSearchSongsSection" class="nmcnative-search-group">
+                                    <div id="nmcnativeSearchSongsHead" class="nmcnative-search-group-head">
+                                        <span class="nmcnative-search-group-title">单曲</span>
+                                        <div class="nmcnative-search-group-actions">
+                                            <button id="nmcnativeSearchPlayAll" class="nmcnative-link-btn" type="button">播放全部</button>
+                                            <button id="nmcnativeSearchAllSongs" class="nmcnative-link-btn" type="button" hidden>更多<i class="fa-solid fa-angle-right" aria-hidden="true"></i></button>
+                                        </div>
+                                    </div>
+                                    <select id="nmcnativePlayerSearchResults" hidden aria-hidden="true">
+                                        <option value="">—</option>
+                                    </select>
+                                    <div id="nmcnativePlayerSearchList" class="nmcnative-track-list nmcnative-search-song-list" role="listbox" aria-label="单曲搜索结果"></div>
+                                    <button id="nmcnativeSearchMoreSongs" class="nmcnative-discover-more" type="button" hidden>加载更多</button>
+                                </div>
+
+                                <div id="nmcnativeSearchPlaylistsSection" class="nmcnative-search-group">
+                                    <div id="nmcnativeSearchPlaylistsHead" class="nmcnative-search-group-head">
+                                        <span class="nmcnative-search-group-title">歌单</span>
+                                        <button id="nmcnativeSearchAllPlaylists" class="nmcnative-link-btn" type="button" hidden>更多<i class="fa-solid fa-angle-right" aria-hidden="true"></i></button>
+                                    </div>
+                                    <div id="nmcnativeSearchPlaylistGrid" class="nmcnative-discover-grid" role="list" aria-label="歌单搜索结果"></div>
+                                    <button id="nmcnativeSearchMorePlaylists" class="nmcnative-discover-more" type="button" hidden>加载更多</button>
+                                </div>
                             </div>
                         </section>
 
                         <section class="nmcnative-section" data-nmcnative-panel="playlists" data-active="false">
                             <div class="nmcnative-editorial-hero">
-                                <p class="nmcnative-eyebrow">FOR YOU</p>
                                 <h4 class="nmcnative-editorial-title" data-nmcnative-char-template="让 {char} 为你挑歌">让角色为你挑歌</h4>
-                                <p class="nmcnative-editorial-sub" data-nmcnative-char-template="根据 {char} 的音乐品味与近期对话，自动挑选曲目并存入网易云">根据角色音乐品味与近期对话，自动挑选曲目并存入网易云</p>
+                                <p class="nmcnative-editorial-sub">按人设与近期对话生成歌单</p>
                                 <button id="nmcnativeCreateByPersona" class="nmcnative-btn-ink" type="button" data-nmcnative-char-template="由 {char} 新建歌单">由角色新建歌单</button>
                             </div>
 
@@ -14331,7 +14846,7 @@ function panelHtml() {
                             <div class="nmcnative-shelf-block">
                                 <div class="nmcnative-shelf-head">
                                     <h4 class="nmcnative-shelf-title">添至已有歌单</h4>
-                                    <span id="nmcnativeTargetPlaylistStatus" class="nmcnative-shelf-caption" data-selected="false">点选下方歌单封面</span>
+                                    <span id="nmcnativeTargetPlaylistStatus" class="nmcnative-shelf-caption" data-selected="false">未选择</span>
                                 </div>
                                 <span id="nmcnativeTargetPlaylistSummary" hidden></span>
                                 <div id="nmcnativeTargetPlaylistSearchField" class="nmcnative-compact-search" hidden>
@@ -15544,9 +16059,6 @@ function bindEvents() {
                 && state.playerPlaylistTracks.length === 0) {
                 void withBusy('正在读取歌单歌曲...', () => loadPlayerPlaylistTracks({ autoplay: false }));
             }
-            if (source === 'search') {
-                element('nmcnativePlayerSearchInput')?.focus();
-            }
         });
     });
     element('nmcnativePlaylistDrawerToggle')?.addEventListener('click', () => {
@@ -15796,17 +16308,8 @@ function bindEvents() {
     element('nmcnativePlayerPlaylistTrack').addEventListener('change', () => {
         state.playerSelectionSource = 'playlist';
     });
-    element('nmcnativePlayerSearchResults').addEventListener('change', () => {
+    element('nmcnativePlayerSearchResults')?.addEventListener('change', () => {
         state.playerSelectionSource = 'search';
-    });
-    element('nmcnativePlayerSearch').addEventListener('click', () => {
-        void withBusy('正在搜索歌曲...', searchPlayerSongs);
-    });
-    element('nmcnativePlayerSearchInput').addEventListener('keydown', event => {
-        if (event.key === 'Enter') {
-            event.preventDefault();
-            void withBusy('正在搜索歌曲...', searchPlayerSongs);
-        }
     });
     element('nmcnativePlayTogetherSong').addEventListener('click', () => {
         void withBusy('正在读取一起听歌曲...', playCurrentTogetherSong);
@@ -15839,12 +16342,59 @@ function bindEvents() {
     element('nmcnativeDailyPeekBtn')?.addEventListener('click', () => {
         void openDailyRecommendation({ autoplay: false, openTracks: true });
     });
-    element('nmcnativeDiscoverSearch')?.addEventListener('click', searchDiscoverPlaylists);
+    element('nmcnativeDiscoverSearch')?.addEventListener('click', () => {
+        void runDiscoverSearch();
+    });
+    element('nmcnativeDiscoverSearchInput')?.addEventListener('input', () => {
+        syncDiscoverSearchClearButton();
+        if (!element('nmcnativeDiscoverSearchInput')?.value && state.discoverMode === 'search') {
+            exitDiscoverSearch();
+        }
+    });
     element('nmcnativeDiscoverSearchInput')?.addEventListener('keydown', event => {
         if (event.key === 'Enter') {
             event.preventDefault();
-            searchDiscoverPlaylists();
+            void runDiscoverSearch();
+        } else if (event.key === 'Escape' && state.discoverMode === 'search') {
+            event.preventDefault();
+            exitDiscoverSearch();
         }
+    });
+    element('nmcnativeDiscoverClear')?.addEventListener('click', () => {
+        exitDiscoverSearch();
+    });
+    element('nmcnativeDiscoverBack')?.addEventListener('click', () => {
+        exitDiscoverSearch();
+    });
+    document.querySelectorAll('[data-nmcnative-search-scope]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            setDiscoverSearchScope(btn.dataset.nmcnativeSearchScope);
+        });
+    });
+    element('nmcnativeSearchAllSongs')?.addEventListener('click', () => {
+        setDiscoverSearchScope('songs');
+    });
+    element('nmcnativeSearchAllPlaylists')?.addEventListener('click', () => {
+        setDiscoverSearchScope('playlists');
+    });
+    element('nmcnativeSearchPlayAll')?.addEventListener('click', () => {
+        if (!state.discoverSearchSongs.length) {
+            return;
+        }
+        state.playerSelectionSource = 'search';
+        const first = shuffleEnabled()
+            ? state.discoverSearchSongs[Math.floor(Math.random() * state.discoverSearchSongs.length)]
+            : state.discoverSearchSongs[0];
+        void loadPlayerSong(first, {
+            autoplay: true,
+            queue: state.discoverSearchSongs,
+        }).catch(error => setMessage(error?.message || String(error), 'error'));
+    });
+    element('nmcnativeSearchMoreSongs')?.addEventListener('click', () => {
+        void loadMoreDiscoverSearch('songs');
+    });
+    element('nmcnativeSearchMorePlaylists')?.addEventListener('click', () => {
+        void loadMoreDiscoverSearch('playlists');
     });
     element('nmcnativeDiscoverMore')?.addEventListener('click', () => {
         if (!state.discoverLoading) {
@@ -15868,22 +16418,19 @@ function bindEvents() {
         saveSettingsDebounced();
     });
     element('nmcnativeLyricModeToggle')?.addEventListener('click', () => {
-        // One button, three states: 关闭 → 只显示歌词 → 歌词 + 翻译 → 关闭
         const floating = floatingLyricsEnabled();
         const translation = lyricTranslationEnabled();
         if (!floating) {
             extension_settings[EXTENSION_KEY].lyricTranslation = false;
             setFloatingLyrics(true);
-            setMessage('桌面歌词：只显示歌词。按住歌词可以拖动，歌词上的锁可以固定位置。', 'info');
+            setMessage('桌面歌词：仅歌词', 'info');
         } else if (!translation) {
             setLyricTranslation(true);
-            setMessage(state.lyricHasTranslation || !state.playerSong
-                ? '桌面歌词：歌词 + 翻译。'
-                : '桌面歌词：歌词 + 翻译（这首歌没有翻译，遇到外语歌会自动显示）。', 'info');
+            setMessage('桌面歌词：歌词 + 翻译', 'info');
         } else {
             extension_settings[EXTENSION_KEY].lyricTranslation = false;
             setFloatingLyrics(false);
-            setMessage('桌面歌词已关闭。', 'info');
+            setMessage('桌面歌词已关闭', 'info');
         }
     });
     element('nmcnativeLyricTranslation').addEventListener('change', event => {

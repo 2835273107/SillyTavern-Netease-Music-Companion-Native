@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.1
+
+- **Unified Song + Playlist Search in Discover (`发现` 歌曲与歌单联合搜索)**: Moved song search out of the player playlist drawer (keeping the drawer focused on `歌单 / 曲目`) into the top of the `发现` tab, backed by `GET /discover/search` (`type=all|songs|playlists`) so a single search returns matching songs (with album cover thumbnails, instant playback, and `播放全部`) and playlists side by side with `全部 / 单曲 / 歌单` filtering and pagination.
+- **Minimalist Copy & Compact Daily Recommendation Banner**: Condensed the Daily Recommendation hero into a clean single-row banner with icon actions, and stripped redundant explanatory text across the player, discover, curate, and extension drawer views.
+
 ## 2.1.0
 
 - **Dedicated Discover Tab & Daily Recommendation Hero (`发现` & `每日推荐`)**: Promoted Discover to a primary bottom navigation tab with a NetEase-style Daily Recommendation hero banner (calendar badge, one-click Play / Shuffle / Tracklist preview) and a full-height playlist plaza supporting personalized recommendations, official charts (`排行榜`), category tags, and playlist keyword search.

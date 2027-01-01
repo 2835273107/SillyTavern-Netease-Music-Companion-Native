@@ -2595,6 +2595,127 @@ export async function init(router) {
         throw new PublicError('kind 只能是 recommend / toplist / category / search');
     }));
 
+    const searchDiscoverSongs = async (keyword, limit, offset, cookie) => {
+        const attempts = cookie ? [cookie, ''] : [''];
+        let lastError = null;
+        for (const attemptCookie of attempts) {
+            try {
+                const { body } = await requestNetease('/cloudsearch', {
+                    params: { keywords: keyword, type: 1, limit, offset },
+                    cookie: attemptCookie,
+                });
+                const result = body?.result || upstreamData(body)?.result || {};
+                const songs = normalizeSearchSongs(body);
+                const total = Number(result.songCount) || 0;
+                return {
+                    songs,
+                    more: songs.length > 0 && offset + limit < total,
+                    nextOffset: offset + songs.length,
+                };
+            } catch (error) {
+                lastError = error;
+            }
+        }
+        if (offset === 0) {
+            const songs = await searchSongsResilient(keyword, limit, cookie);
+            return {
+                songs,
+                more: false,
+                nextOffset: songs.length,
+            };
+        }
+        throw lastError || new PublicError('单曲搜索失败', 502);
+    };
+
+    const searchDiscoverPlaylists = async (keyword, limit, offset, cookie) => {
+        const attempts = cookie ? [cookie, ''] : [''];
+        let lastError = null;
+        for (const attemptCookie of attempts) {
+            try {
+                const { body } = await requestNetease('/cloudsearch', {
+                    params: { keywords: keyword, type: 1000, limit, offset },
+                    cookie: attemptCookie,
+                });
+                const result = body?.result || upstreamData(body)?.result || {};
+                const playlists = playlistCards(result.playlists);
+                const total = Number(result.playlistCount) || 0;
+                return {
+                    playlists,
+                    more: playlists.length > 0 && offset + limit < total,
+                    nextOffset: offset + limit,
+                };
+            } catch (error) {
+                lastError = error;
+            }
+        }
+        throw lastError || new PublicError('歌单搜索失败', 502);
+    };
+
+    router.get('/discover/search', wrapRoute(async (request, response) => {
+        const keyword = cleanText(request.query.keyword, 100);
+        if (!keyword) {
+            throw new PublicError('请输入搜索关键词');
+        }
+        const type = cleanText(request.query.type, 20) || 'all';
+        const offset = Math.max(0, Math.min(3000, Math.floor(Number(request.query.offset) || 0)));
+        const cookie = optionalCookie(request);
+
+        if (type === 'songs') {
+            const limit = Math.max(1, Math.min(50, Math.floor(Number(request.query.limit) || 24)));
+            const data = await searchDiscoverSongs(keyword, limit, offset, cookie);
+            response.json({
+                keyword,
+                type,
+                songs: data.songs,
+                songMore: data.more,
+                nextSongOffset: data.nextOffset,
+            });
+            return;
+        }
+
+        if (type === 'playlists') {
+            const limit = Math.max(1, Math.min(50, Math.floor(Number(request.query.limit) || DISCOVER_PAGE_SIZE)));
+            const data = await searchDiscoverPlaylists(keyword, limit, offset, cookie);
+            response.json({
+                keyword,
+                type,
+                playlists: data.playlists,
+                playlistMore: data.more,
+                nextPlaylistOffset: data.nextOffset,
+            });
+            return;
+        }
+
+        if (type === 'all') {
+            const [songsSettled, playlistsSettled] = await Promise.allSettled([
+                searchDiscoverSongs(keyword, 20, 0, cookie),
+                searchDiscoverPlaylists(keyword, 24, 0, cookie),
+            ]);
+            if (songsSettled.status === 'rejected' && playlistsSettled.status === 'rejected') {
+                throw songsSettled.reason || playlistsSettled.reason;
+            }
+            const songsData = songsSettled.status === 'fulfilled'
+                ? songsSettled.value
+                : { songs: [], more: false, nextOffset: 0 };
+            const playlistsData = playlistsSettled.status === 'fulfilled'
+                ? playlistsSettled.value
+                : { playlists: [], more: false, nextOffset: 0 };
+            response.json({
+                keyword,
+                type: 'all',
+                songs: songsData.songs,
+                songMore: songsData.more,
+                nextSongOffset: songsData.nextOffset,
+                playlists: playlistsData.playlists,
+                playlistMore: playlistsData.more,
+                nextPlaylistOffset: playlistsData.nextOffset,
+            });
+            return;
+        }
+
+        throw new PublicError('type 只能是 all / songs / playlists');
+    }));
+
     router.get('/user-playlists', wrapRoute(async (request, response) => {
         const { accountId, account, cookie } = requestCookieOrThrow(request);
         const uid = await resolveRequestUid(accountId, account, cookie);
