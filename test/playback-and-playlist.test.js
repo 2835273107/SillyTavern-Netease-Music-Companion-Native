@@ -135,7 +135,7 @@ test('places quick playlist drawer button next to play controls, auto-plays play
     assert.match(frontend, /id="nmcnativePlaylistDrawer"/);
     assert.match(frontend, /class="nmcnative-playlist-vlist"/);
     assert.match(frontend, /loadPlayerPlaylistTracks\(\{\s*autoplay:\s*true\s*\}\)/);
-    assert.match(frontend, /id="nmcnativeFloatingLyricsLockToggle"/);
+    assert.match(frontend, /id="nmcnativeLyricModeToggle"/);
     assert.match(frontend, /id="nmcnativeFloatingLyricsLock"/);
     assert.match(frontend, /data-float-action="lock"/);
     assert.match(frontend, /data-float-action="unlock"/);

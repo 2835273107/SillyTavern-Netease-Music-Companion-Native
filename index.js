@@ -1765,9 +1765,7 @@ function setBusy(isBusy, label = '处理中...') {
         'nmcnativePlayerNext',
         'nmcnativePlayMode',
         'nmcnativePlayerLike',
-        'nmcnativeLyricTranslationToggle',
-        'nmcnativeFloatingLyricsToggle',
-        'nmcnativeFloatingLyricsLockToggle',
+        'nmcnativeLyricModeToggle',
         'nmcnativeFloatingLyricsLock',
         'nmcnativeFlResetPos',
         'nmcnativeOptFloatingBall',
@@ -5905,26 +5903,15 @@ function updateLyricOptionControls() {
     const translation = lyricTranslationEnabled();
     const floating = floatingLyricsEnabled();
     const locked = floatingLyricsLocked();
-    const translationChip = element('nmcnativeLyricTranslationToggle');
-    if (translationChip) {
-        translationChip.setAttribute('aria-pressed', String(translation));
-        translationChip.classList.toggle('nmcnative-chip-muted', !state.lyricHasTranslation);
-        translationChip.title = state.lyricHasTranslation
-            ? (translation ? '隐藏中文翻译' : '显示中文翻译')
-            : '当前歌曲没有翻译（中文歌曲只显示原词）';
-    }
-    const floatingChip = element('nmcnativeFloatingLyricsToggle');
-    if (floatingChip) {
-        floatingChip.setAttribute('aria-pressed', String(floating));
-    }
-    const lockChip = element('nmcnativeFloatingLyricsLockToggle');
-    if (lockChip) {
-        lockChip.hidden = !floating;
-        lockChip.setAttribute('aria-pressed', String(locked));
-        const lockLabel = locked ? '悬浮歌词已锁定（点击解锁）' : '锁定悬浮歌词位置';
-        lockChip.title = lockLabel;
-        lockChip.setAttribute('aria-label', lockLabel);
-        lockChip.innerHTML = `<i class="fa-solid ${locked ? 'fa-lock' : 'fa-lock-open'}" aria-hidden="true"></i>`;
+    const lyricMode = element('nmcnativeLyricModeToggle');
+    if (lyricMode) {
+        const showTranslation = floating && translation;
+        lyricMode.dataset.lyrics = floating ? 'on' : 'off';
+        lyricMode.dataset.translation = showTranslation ? 'on' : 'off';
+        const now = !floating ? '关闭' : showTranslation ? '歌词 + 翻译' : '只显示歌词';
+        const next = !floating ? '只显示歌词' : showTranslation ? '关闭' : '歌词 + 翻译';
+        lyricMode.title = `桌面歌词：${now}（点一下换成「${next}」）${floating && !state.lyricHasTranslation && state.playerSong ? '\n当前歌曲没有翻译' : ''}`;
+        lyricMode.setAttribute('aria-label', `桌面歌词：${now}`);
     }
     const translationBox = element('nmcnativeLyricTranslation');
     if (translationBox) {
@@ -7187,7 +7174,8 @@ function renderLikeButton() {
         return;
     }
     const songId = String(state.playerSong?.id || '');
-    button.hidden = !songId || !state.loggedIn;
+    button.hidden = false;
+    button.disabled = !songId || !state.loggedIn;
     const liked = isSongLiked(songId);
     button.setAttribute('aria-pressed', String(liked));
     const label = liked ? '取消喜欢（移出「我喜欢的音乐」）' : '喜欢（收藏到「我喜欢的音乐」）';
@@ -10779,6 +10767,18 @@ function injectStyles() {
             opacity: .5;
             pointer-events: none;
         }
+        .nmcnative-app-core .nmcnative-like-button:disabled {
+            opacity: .35;
+            cursor: default;
+            background: transparent !important;
+            color: var(--nmc-muted);
+        }
+        .nmcnative-app-core .nmcnative-transport-aux .nmcnative-like-button {
+            width: 30px;
+            height: 30px;
+            min-height: 30px;
+            font-size: 1rem;
+        }
         @keyframes nmcnative-like-pop {
             0% { transform: scale(.6); }
             60% { transform: scale(1.18); }
@@ -11210,10 +11210,23 @@ function injectStyles() {
         /* Airy Transport Controls */
         .nmcnative-app-core .nmcnative-transport-bar {
             display: grid;
-            grid-template-columns: 1fr auto 1fr;
+            grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
             align-items: center;
-            gap: 8px;
+            gap: 6px;
             padding: 2px 2px 0;
+            container-type: inline-size;
+        }
+        @container (max-width: 340px) {
+            .nmcnative-app-core .nmcnative-playlist-pill {
+                width: 32px;
+                padding: 0;
+            }
+            .nmcnative-app-core .nmcnative-playlist-pill span {
+                display: none;
+            }
+            .nmcnative-app-core .nmcnative-transport {
+                gap: 8px;
+            }
         }
         .nmcnative-app-core .nmcnative-transport-aux {
             display: inline-flex;
@@ -11231,13 +11244,13 @@ function injectStyles() {
             display: flex;
             align-items: center;
             justify-content: center;
-            gap: 14px;
+            gap: 12px;
         }
         .nmcnative-app-core .nmcnative-playlist-pill {
             appearance: none;
             height: 32px;
             min-height: 32px;
-            padding: 0 11px;
+            padding: 0 10px;
             border: 1px solid var(--nmc-hairline) !important;
             border-radius: 999px;
             background: var(--nmc-fill) !important;
@@ -11351,9 +11364,60 @@ function injectStyles() {
             background: var(--nmc-fill) !important;
             color: var(--nmc-ink);
         }
-        .nmcnative-app-core #nmcnativeFloatingLyricsLockToggle[aria-pressed="true"] {
-            background: var(--nmc-rose-soft) !important;
+        .nmcnative-app-core .nmcnative-lyric-mode {
+            appearance: none;
+            position: relative;
+            width: 38px;
+            height: 30px;
+            min-height: 30px;
+            padding: 0;
+            border: none !important;
+            border-radius: 9px;
+            background: transparent !important;
+            color: var(--nmc-muted);
+            font-family: inherit;
+            cursor: pointer;
+            transition: background .15s ease;
+        }
+        .nmcnative-app-core .nmcnative-lyric-mode:hover {
+            background: var(--nmc-fill) !important;
+        }
+        .nmcnative-app-core .nmcnative-lyric-mode:active {
+            transform: scale(.94);
+        }
+        .nmcnative-app-core .nmcnative-lm-ci,
+        .nmcnative-app-core .nmcnative-lm-yi {
+            position: absolute;
+            font-size: .72rem;
+            font-weight: 700;
+            line-height: 1;
+            color: var(--nmc-muted);
+            opacity: .55;
+            transition: color .18s ease, opacity .18s ease;
+        }
+        .nmcnative-app-core .nmcnative-lm-ci {
+            left: 6px;
+            top: 5px;
+        }
+        .nmcnative-app-core .nmcnative-lm-yi {
+            right: 6px;
+            bottom: 5px;
+        }
+        .nmcnative-app-core .nmcnative-lm-slash {
+            position: absolute;
+            left: 50%;
+            top: 50%;
+            width: 1.2px;
+            height: 22px;
+            border-radius: 1px;
+            background: var(--nmc-muted);
+            opacity: .45;
+            transform: translate(-50%, -50%) rotate(38deg);
+        }
+        .nmcnative-app-core .nmcnative-lyric-mode[data-lyrics="on"] .nmcnative-lm-ci,
+        .nmcnative-app-core .nmcnative-lyric-mode[data-translation="on"] .nmcnative-lm-yi {
             color: var(--nmc-rose);
+            opacity: 1;
         }
         .nmcnative-app-core .nmcnative-mini-toggle.nmcnative-chip-muted {
             opacity: .42;
@@ -13828,7 +13892,6 @@ function panelHtml() {
                                 <div class="nmcnative-hero-copy">
                                     <div class="nmcnative-title-row">
                                         <p id="nmcnativePlayerSong" class="nmcnative-song-title">未在播放</p>
-                                        <button id="nmcnativePlayerLike" class="nmcnative-like-button" type="button" aria-pressed="false" title="喜欢（收藏到「我喜欢的音乐」）" aria-label="喜欢" hidden><i class="fa-regular fa-heart" aria-hidden="true"></i></button>
                                     </div>
                                     <p id="nmcnativePlayerArtist" class="nmcnative-song-artist">轻点播放键旁「歌单」选择歌单即可自动播放</p>
                                 </div>
@@ -13841,10 +13904,8 @@ function panelHtml() {
                                 </div>
                                 <div class="nmcnative-transport-bar">
                                     <div class="nmcnative-transport-aux is-left">
-                                        <button id="nmcnativePlayMode" class="nmcnative-mode-button" type="button" data-mode="loop" title="列表循环" aria-label="播放顺序：列表循环"></button>
-                                        <button id="nmcnativeLyricTranslationToggle" class="nmcnative-mini-toggle" type="button" aria-pressed="true" title="显示外语歌词翻译">译</button>
-                                        <button id="nmcnativeFloatingLyricsToggle" class="nmcnative-mini-toggle" type="button" aria-pressed="false" title="在聊天界面显示悬浮歌词">词</button>
-                                        <button id="nmcnativeFloatingLyricsLockToggle" class="nmcnative-mini-toggle" type="button" aria-pressed="false" title="锁定悬浮歌词位置" hidden><i class="fa-solid fa-lock-open" aria-hidden="true"></i></button>
+                                        <button id="nmcnativePlayerLike" class="nmcnative-like-button" type="button" aria-pressed="false" title="喜欢（收藏到「我喜欢的音乐」）" aria-label="喜欢" disabled><i class="fa-regular fa-heart" aria-hidden="true"></i></button>
+                                        <button id="nmcnativeLyricModeToggle" class="nmcnative-lyric-mode" type="button" data-lyrics="off" data-translation="off" title="桌面歌词" aria-label="桌面歌词：关闭"><span class="nmcnative-lm-ci">词</span><span class="nmcnative-lm-slash" aria-hidden="true"></span><span class="nmcnative-lm-yi">译</span></button>
                                     </div>
                                     <div class="nmcnative-transport">
                                         <button id="nmcnativePlayerPrevious" class="nmcnative-icon-button" type="button" title="上一首" aria-label="上一首"><i class="fa-solid fa-backward-step" aria-hidden="true"></i></button>
@@ -13852,6 +13913,7 @@ function panelHtml() {
                                         <button id="nmcnativePlayerNext" class="nmcnative-icon-button" type="button" title="下一首" aria-label="下一首"><i class="fa-solid fa-forward-step" aria-hidden="true"></i></button>
                                     </div>
                                     <div class="nmcnative-transport-aux is-right">
+                                        <button id="nmcnativePlayMode" class="nmcnative-mode-button" type="button" data-mode="loop" title="列表循环" aria-label="播放顺序：列表循环"></button>
                                         <button id="nmcnativePlaylistDrawerToggle" class="nmcnative-playlist-pill" type="button" aria-expanded="false" aria-controls="nmcnativePlaylistDrawer" title="展开歌单栏">
                                             <i class="fa-solid fa-list-ul" aria-hidden="true"></i>
                                             <span>歌单</span>
@@ -15537,14 +15599,24 @@ function bindEvents() {
         extension_settings[EXTENSION_KEY].continuousPlayback = event.target.checked;
         saveSettingsDebounced();
     });
-    element('nmcnativeLyricTranslationToggle').addEventListener('click', () => {
-        setLyricTranslation(!lyricTranslationEnabled());
-    });
-    element('nmcnativeFloatingLyricsToggle').addEventListener('click', () => {
-        setFloatingLyrics(!floatingLyricsEnabled());
-    });
-    element('nmcnativeFloatingLyricsLockToggle')?.addEventListener('click', () => {
-        setFloatingLyricsLocked(!floatingLyricsLocked(), { notify: true });
+    element('nmcnativeLyricModeToggle')?.addEventListener('click', () => {
+        // One button, three states: 关闭 → 只显示歌词 → 歌词 + 翻译 → 关闭
+        const floating = floatingLyricsEnabled();
+        const translation = lyricTranslationEnabled();
+        if (!floating) {
+            extension_settings[EXTENSION_KEY].lyricTranslation = false;
+            setFloatingLyrics(true);
+            setMessage('桌面歌词：只显示歌词。按住歌词可以拖动，歌词上的锁可以固定位置。', 'info');
+        } else if (!translation) {
+            setLyricTranslation(true);
+            setMessage(state.lyricHasTranslation || !state.playerSong
+                ? '桌面歌词：歌词 + 翻译。'
+                : '桌面歌词：歌词 + 翻译（这首歌没有翻译，遇到外语歌会自动显示）。', 'info');
+        } else {
+            extension_settings[EXTENSION_KEY].lyricTranslation = false;
+            setFloatingLyrics(false);
+            setMessage('桌面歌词已关闭。', 'info');
+        }
     });
     element('nmcnativeLyricTranslation').addEventListener('change', event => {
         setLyricTranslation(event.target.checked);
