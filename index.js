@@ -777,6 +777,10 @@ const state = {
     playerQueueIndex: -1,
     playerAutoAdvancing: false,
     recentAutoPlayedIds: [],
+    playerHistory: [],
+    likedSongIds: new Set(),
+    likedSongIdsAccountId: null,
+    likeBusySongIds: new Set(),
     lyricSongId: '',
     lyricLines: [],
     lyricTimes: [],
@@ -850,6 +854,9 @@ function initializeSettings() {
     }
     if (typeof extension_settings[EXTENSION_KEY].continuousPlayback !== 'boolean') {
         extension_settings[EXTENSION_KEY].continuousPlayback = true;
+    }
+    if (typeof extension_settings[EXTENSION_KEY].shufflePlayback !== 'boolean') {
+        extension_settings[EXTENSION_KEY].shufflePlayback = false;
     }
     if (typeof extension_settings[EXTENSION_KEY].characterAutoSelect !== 'boolean') {
         extension_settings[EXTENSION_KEY].characterAutoSelect = false;
@@ -1739,6 +1746,8 @@ function setBusy(isBusy, label = '处理中...') {
         'nmcnativePlayerToggle',
         'nmcnativePlayerPrevious',
         'nmcnativePlayerNext',
+        'nmcnativePlayerShuffle',
+        'nmcnativePlayerLike',
         'nmcnativeLyricTranslationToggle',
         'nmcnativeFloatingLyricsToggle',
         'nmcnativeFloatingLyricsLockToggle',
@@ -1971,7 +1980,13 @@ function renderPlaylistChoices({
         const mark = document.createElement('span');
         mark.className = 'nmcnative-playlist-mark';
         mark.classList.toggle('is-liked', Boolean(playlist.isLiked));
-        if (playlist.isLiked) {
+        mark.classList.toggle('is-daily', Boolean(playlist.isDaily));
+        if (playlist.isDaily) {
+            const day = document.createElement('span');
+            day.className = 'nmcnative-daily-day';
+            day.textContent = String(new Date().getDate());
+            mark.append(day);
+        } else if (playlist.isLiked) {
             const heart = document.createElement('i');
             heart.className = 'fa-solid fa-heart';
             heart.setAttribute('aria-hidden', 'true');
@@ -1993,7 +2008,9 @@ function renderPlaylistChoices({
         const statusSuffix = isActiveLoaded
             ? (audioPlaying && state.playerSelectionSource === 'playlist' ? ' · 正在播放' : ' · 当前歌单')
             : '';
-        meta.textContent = `${Number(playlist.trackCount) || 0} 首${statusSuffix}`;
+        meta.textContent = playlist.metaText
+            ? `${playlist.metaText}${statusSuffix}`
+            : `${Number(playlist.trackCount) || 0} 首${statusSuffix}`;
         body.append(name, meta);
         row.append(mark, body);
 
@@ -2032,11 +2049,38 @@ function setPlaylistSummary(id, text) {
     setText(id, text);
 }
 
+const DAILY_PLAYLIST_ID = 'daily';
+
+function dailyPlaylistEntry() {
+    const loaded = String(state.loadedPlaylistTracksId) === DAILY_PLAYLIST_ID;
+    return {
+        id: DAILY_PLAYLIST_ID,
+        name: '每日推荐',
+        isDaily: true,
+        trackCount: loaded ? state.playerPlaylistTracks.length : 0,
+        metaText: loaded && state.playerPlaylistTracks.length
+            ? `${state.playerPlaylistTracks.length} 首 · 每天 6 点更新`
+            : '按你的口味每天更新',
+    };
+}
+
+function findPlayerPlaylist(playlistId) {
+    const id = String(playlistId || '');
+    if (id === DAILY_PLAYLIST_ID) {
+        return dailyPlaylistEntry();
+    }
+    return state.playerPlaylists.find(item => String(item.id) === id)
+        || state.playlists.find(item => String(item.id) === id)
+        || null;
+}
+
 function renderPlayerPlaylistChoices() {
     renderPlaylistChoices({
         listId: 'nmcnativePlayerPlaylistList',
         selectId: 'nmcnativePlayerPlaylist',
-        playlists: state.playerPlaylists,
+        playlists: state.loggedIn
+            ? [dailyPlaylistEntry(), ...state.playerPlaylists]
+            : state.playerPlaylists,
         query: element('nmcnativePlayerPlaylistSearch')?.value || '',
         onSelect: playlist => {
             state.playerSelectionSource = 'playlist';
@@ -2177,6 +2221,9 @@ function resetPlaylistControls() {
     state.playerPlaylists = [];
     state.playerPlaylistTracks = [];
     state.loadedPlaylistTracksId = '';
+    state.likedSongIds = new Set();
+    state.likedSongIdsAccountId = null;
+    renderLikeButton();
     renderTargetPlaylistChoices();
     renderPlayerPlaylistChoices();
     renderPlayerPlaylistTrackChoices();
@@ -6188,12 +6235,18 @@ async function reportAudioLoadFailure(songId, songName, expectedLoadToken) {
     return reason;
 }
 
-async function loadPlayerSong(song, { autoplay = false, queue = null } = {}) {
+async function loadPlayerSong(song, { autoplay = false, queue = null, recordHistory = true } = {}) {
     if (!song?.id) {
         throw new Error('缺少歌曲 ID');
     }
     const loadToken = ++state.playerLoadToken;
     const previousSongId = String(state.playerSong?.id || '');
+    if (recordHistory && previousSongId && previousSongId !== String(song.id)) {
+        state.playerHistory.push(previousSongId);
+        if (state.playerHistory.length > 60) {
+            state.playerHistory.splice(0, state.playerHistory.length - 60);
+        }
+    }
     state.playerSong = {
         id: String(song.id),
         name: String(song.name || song.songName || song.song_name || '未知歌曲'),
@@ -6232,6 +6285,7 @@ async function loadPlayerSong(song, { autoplay = false, queue = null } = {}) {
         }
     }
     setText('nmcnativePlayerSong', state.playerSong.name);
+    renderLikeButton();
     setText(
         'nmcnativePlayerArtist',
         [state.playerSong.artist, state.playerSong.album].filter(Boolean).join(' · ') || '未知歌手',
@@ -6352,15 +6406,19 @@ async function refreshPlayerPlaylists() {
     if (!select) {
         return;
     }
+    void refreshLikedSongIds();
     const previous = select.value || state.currentPlaylist?.id || '';
     select.replaceChildren(option('', '— 选择一个歌单 —'));
+    select.append(option(DAILY_PLAYLIST_ID, '每日推荐'));
     for (const playlist of state.playerPlaylists) {
         select.append(option(
             playlist.id,
             `${playlist.name}（${playlist.trackCount || 0} 首）`,
         ));
     }
-    if (state.playerPlaylists.some(playlist => String(playlist.id) === String(previous))) {
+    if (String(previous) === DAILY_PLAYLIST_ID) {
+        select.value = DAILY_PLAYLIST_ID;
+    } else if (state.playerPlaylists.some(playlist => String(playlist.id) === String(previous))) {
         select.value = String(previous);
     } else if (state.playerPlaylists.length) {
         select.value = String(state.playerPlaylists[0].id);
@@ -6405,9 +6463,7 @@ function renderPlayerPlaylistTrackChoices(emptyText = '') {
         track => trackMatches(track, element('nmcnativePlayerTrackSearch')?.value),
     );
     list.replaceChildren();
-    const activePlaylist = state.playerPlaylists.find(
-        item => String(item.id) === String(element('nmcnativePlayerPlaylist')?.value || ''),
-    );
+    const activePlaylist = findPlayerPlaylist(element('nmcnativePlayerPlaylist')?.value || '');
     setPlaylistSummary(
         'nmcnativePlayerTrackSummary',
         state.playerPlaylistTracks.length
@@ -6492,13 +6548,14 @@ async function loadPlayerPlaylistTracks({ silent = false, autoplay = false, play
     }
     if (selectNode) {
         if (![...selectNode.options].some(opt => opt.value === playlistId)) {
-            const known = state.playerPlaylists.find(item => String(item.id) === playlistId)
-                || state.playlists.find(item => String(item.id) === playlistId);
+            const known = findPlayerPlaylist(playlistId);
             selectNode.append(option(playlistId, known?.name || playlistId));
         }
         selectNode.value = playlistId;
     }
-    const result = await api(`/player/playlist-tracks/${encodeURIComponent(playlistId)}?limit=500`);
+    const result = playlistId === DAILY_PLAYLIST_ID
+        ? await api('/recommend-songs')
+        : await api(`/player/playlist-tracks/${encodeURIComponent(playlistId)}?limit=500`);
     state.playerPlaylistTracks = Array.isArray(result.songs) ? result.songs : [];
     state.loadedPlaylistTracksId = String(playlistId);
     state.playerSelectionSource = 'playlist';
@@ -6517,9 +6574,7 @@ async function loadPlayerPlaylistTracks({ silent = false, autoplay = false, play
     renderPlayerPlaylistChoices();
     renderPlayerPlaylistTrackChoices();
     renderPlayerProgress();
-    const playlist = state.playerPlaylists.find(
-        item => String(item.id) === String(playlistId),
-    );
+    const playlist = findPlayerPlaylist(playlistId);
     if (playlist) {
         setPlaylistSummary(
             'nmcnativePlayerPlaylistSummary',
@@ -6531,7 +6586,10 @@ async function loadPlayerPlaylistTracks({ silent = false, autoplay = false, play
             setMessage(`歌单「${playlist?.name || '当前歌单'}」中没有可播放的歌曲。`, 'info');
             return;
         }
-        await loadPlayerSong(state.playerPlaylistTracks[0], {
+        const firstTrack = shuffleEnabled()
+            ? state.playerPlaylistTracks[Math.floor(Math.random() * state.playerPlaylistTracks.length)]
+            : state.playerPlaylistTracks[0];
+        await loadPlayerSong(firstTrack, {
             autoplay: true,
             queue: state.playerPlaylistTracks,
         });
@@ -6735,6 +6793,140 @@ function pickAutoNextCandidates(queue, currentId, currentIndex, limit = 8) {
     return chosen.slice(0, limit);
 }
 
+function shuffleEnabled() {
+    return extension_settings[EXTENSION_KEY]?.shufflePlayback === true;
+}
+
+function pickShuffleSong(queue, currentId) {
+    const pool = (Array.isArray(queue) ? queue : [])
+        .filter(item => item?.id && String(item.id) !== String(currentId));
+    if (!pool.length) {
+        return queue?.[0] || null;
+    }
+    // Avoid replaying the last few songs until about half the list has been heard.
+    const avoidCount = Math.min(30, Math.floor(pool.length / 2));
+    const recent = new Set(state.playerHistory.slice(-avoidCount).map(String));
+    const fresh = pool.filter(item => !recent.has(String(item.id)));
+    const source = fresh.length ? fresh : pool;
+    return source[Math.floor(Math.random() * source.length)] || null;
+}
+
+function renderShuffleToggle() {
+    const button = element('nmcnativePlayerShuffle');
+    if (!button) {
+        return;
+    }
+    const on = shuffleEnabled();
+    button.setAttribute('aria-pressed', String(on));
+    button.title = on ? '随机播放：已开启（点击改回顺序播放）' : '随机播放：已关闭（点击打乱歌单顺序）';
+    button.setAttribute('aria-label', on ? '关闭随机播放' : '开启随机播放');
+}
+
+function setShufflePlayback(on) {
+    extension_settings[EXTENSION_KEY].shufflePlayback = Boolean(on);
+    saveSettingsDebounced();
+    renderShuffleToggle();
+    setMessage(on ? '已开启随机播放，下一首会从歌单里随机挑。' : '已改回顺序播放。', 'info');
+}
+
+function isSongLiked(songId) {
+    return Boolean(songId)
+        && state.likedSongIdsAccountId === String(state.activeAccountId || '')
+        && state.likedSongIds.has(String(songId));
+}
+
+function renderLikeButton() {
+    const button = element('nmcnativePlayerLike');
+    if (!button) {
+        return;
+    }
+    const songId = String(state.playerSong?.id || '');
+    button.hidden = !songId || !state.loggedIn;
+    const liked = isSongLiked(songId);
+    button.setAttribute('aria-pressed', String(liked));
+    const label = liked ? '取消喜欢（移出「我喜欢的音乐」）' : '喜欢（收藏到「我喜欢的音乐」）';
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    const icon = button.querySelector('i');
+    if (icon) {
+        icon.className = `${liked ? 'fa-solid' : 'fa-regular'} fa-heart`;
+    }
+    button.classList.toggle('is-pending', state.likeBusySongIds.has(songId));
+}
+
+async function refreshLikedSongIds() {
+    if (!state.loggedIn) {
+        return;
+    }
+    const startEpoch = state.accountEpoch;
+    const accountId = String(state.activeAccountId || '');
+    try {
+        const result = await api('/liked-song-ids');
+        if (state.accountEpoch !== startEpoch || String(state.activeAccountId || '') !== accountId) {
+            return;
+        }
+        state.likedSongIds = new Set((Array.isArray(result?.ids) ? result.ids : []).map(String));
+        state.likedSongIdsAccountId = accountId;
+    } catch {
+        // Non-fatal: the heart simply starts empty and liking still works.
+    }
+    renderLikeButton();
+}
+
+async function toggleLikeCurrentSong() {
+    const song = state.playerSong;
+    const songId = String(song?.id || '');
+    if (!songId) {
+        throw new Error('当前没有正在播放的歌曲');
+    }
+    if (!state.loggedIn) {
+        throw new Error('请先登录网易云账号');
+    }
+    if (state.likeBusySongIds.has(songId)) {
+        return;
+    }
+    const startEpoch = state.accountEpoch;
+    const accountId = String(state.activeAccountId || '');
+    const accountUid = String(state.activeAccountUid || '');
+    const nextLiked = !isSongLiked(songId);
+    state.likeBusySongIds.add(songId);
+    renderLikeButton();
+    try {
+        await api('/like-song', {
+            method: 'POST',
+            body: {
+                song_id: songId,
+                like: nextLiked,
+                ...(accountUid ? { expectedAccountUid: accountUid } : {}),
+            },
+        });
+        assertSameAccount(startEpoch, accountId, accountUid);
+        if (state.likedSongIdsAccountId !== accountId) {
+            state.likedSongIds = new Set();
+            state.likedSongIdsAccountId = accountId;
+        }
+        if (nextLiked) {
+            state.likedSongIds.add(songId);
+        } else {
+            state.likedSongIds.delete(songId);
+        }
+        const likedPlaylist = state.playerPlaylists.find(item => item.isLiked);
+        if (likedPlaylist) {
+            likedPlaylist.trackCount = Math.max(0, (Number(likedPlaylist.trackCount) || 0) + (nextLiked ? 1 : -1));
+            renderPlayerPlaylistChoices();
+        }
+        setMessage(
+            nextLiked
+                ? `已把《${song.name || '这首歌'}》收藏到「我喜欢的音乐」。`
+                : `已把《${song.name || '这首歌'}》移出「我喜欢的音乐」。`,
+            'success',
+        );
+    } finally {
+        state.likeBusySongIds.delete(songId);
+        renderLikeButton();
+    }
+}
+
 async function playNextPlayerSong({ automatic = false } = {}) {
     if (automatic && !extension_settings[EXTENSION_KEY].continuousPlayback) {
         return;
@@ -6800,6 +6992,9 @@ async function playNextPlayerSong({ automatic = false } = {}) {
         if (state.accountEpoch !== startEpoch || state.playerLoadToken !== startLoadToken) {
             return;
         }
+        if (!selected && shuffleEnabled()) {
+            selected = pickShuffleSong(state.playerQueue, currentId);
+        }
         if (!selected) {
             const fallbackIndex = currentIndex >= 0
                 ? (currentIndex + 1) % state.playerQueue.length
@@ -6837,6 +7032,21 @@ async function playPreviousPlayerSong() {
         throw new Error('播放队列为空');
     }
     const currentId = String(state.playerSong?.id || '');
+    if (shuffleEnabled()) {
+        // In shuffle mode "previous" means "the song I actually heard before".
+        while (state.playerHistory.length) {
+            const previousId = state.playerHistory.pop();
+            const previousSong = state.playerQueue.find(item => String(item.id) === String(previousId));
+            if (previousSong && String(previousSong.id) !== currentId) {
+                await loadPlayerSong(previousSong, {
+                    autoplay: true,
+                    queue: state.playerQueue,
+                    recordHistory: false,
+                });
+                return;
+            }
+        }
+    }
     const currentIndex = state.playerQueue.findIndex(
         item => String(item.id) === currentId,
     );
@@ -10175,6 +10385,74 @@ function injectStyles() {
             max-width: 92%;
             margin: 0 auto 12px;
         }
+        .nmcnative-app-core .nmcnative-title-row {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            min-width: 0;
+        }
+        .nmcnative-app-core .nmcnative-title-row .nmcnative-song-title {
+            min-width: 0;
+        }
+        .nmcnative-app-core .nmcnative-like-button {
+            appearance: none;
+            flex: 0 0 auto;
+            width: 28px;
+            height: 28px;
+            min-height: 28px;
+            padding: 0;
+            border: none !important;
+            border-radius: 999px;
+            background: transparent !important;
+            color: var(--nmc-muted);
+            font-size: .95rem;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            transition: color .15s ease, background .15s ease, transform .12s ease;
+        }
+        .nmcnative-app-core .nmcnative-like-button[hidden] {
+            display: none;
+        }
+        .nmcnative-app-core .nmcnative-like-button:hover {
+            background: var(--nmc-fill) !important;
+            color: var(--nmc-rose);
+        }
+        .nmcnative-app-core .nmcnative-like-button:active {
+            transform: scale(0.88);
+        }
+        .nmcnative-app-core .nmcnative-like-button[aria-pressed="true"] {
+            color: var(--nmc-rose);
+        }
+        .nmcnative-app-core .nmcnative-like-button[aria-pressed="true"] i {
+            animation: nmcnative-like-pop .32s cubic-bezier(.2, .9, .3, 1.4);
+        }
+        .nmcnative-app-core .nmcnative-like-button.is-pending {
+            opacity: .5;
+            pointer-events: none;
+        }
+        @keyframes nmcnative-like-pop {
+            0% { transform: scale(.6); }
+            60% { transform: scale(1.18); }
+            100% { transform: scale(1); }
+        }
+        .nmcnative-app-core #nmcnativePlayerShuffle[aria-pressed="true"] {
+            background: var(--nmc-rose-soft) !important;
+            color: var(--nmc-rose);
+        }
+        .nmcnative-app-core .nmcnative-playlist-mark.is-daily {
+            background: linear-gradient(145deg, #ff8a65 0%, #fa233b 100%);
+            color: #ffffff;
+        }
+        .nmcnative-app-core .nmcnative-daily-day {
+            font-size: 1.05em;
+            font-weight: 800;
+            letter-spacing: -0.03em;
+            font-variant-numeric: tabular-nums;
+            line-height: 1;
+        }
         .nmcnative-app-core .nmcnative-song-title {
             margin: 0;
             font-size: 1.06rem;
@@ -12885,7 +13163,10 @@ function panelHtml() {
                                     <div id="nmcnativePlayerCover" class="nmcnative-disc" aria-hidden="true"><i class="fa-solid fa-music"></i></div>
                                 </div>
                                 <div class="nmcnative-hero-copy">
-                                    <p id="nmcnativePlayerSong" class="nmcnative-song-title">未在播放</p>
+                                    <div class="nmcnative-title-row">
+                                        <p id="nmcnativePlayerSong" class="nmcnative-song-title">未在播放</p>
+                                        <button id="nmcnativePlayerLike" class="nmcnative-like-button" type="button" aria-pressed="false" title="喜欢（收藏到「我喜欢的音乐」）" aria-label="喜欢" hidden><i class="fa-regular fa-heart" aria-hidden="true"></i></button>
+                                    </div>
                                     <p id="nmcnativePlayerArtist" class="nmcnative-song-artist">轻点播放键旁「歌单」选择歌单即可自动播放</p>
                                 </div>
                                 <div class="nmcnative-seek-row">
@@ -12899,6 +13180,7 @@ function panelHtml() {
                                     <div class="nmcnative-transport-aux is-left">
                                         <button id="nmcnativeLyricTranslationToggle" class="nmcnative-mini-toggle" type="button" aria-pressed="true" title="显示外语歌词翻译">译</button>
                                         <button id="nmcnativeFloatingLyricsToggle" class="nmcnative-mini-toggle" type="button" aria-pressed="false" title="在聊天界面显示悬浮歌词">词</button>
+                                        <button id="nmcnativePlayerShuffle" class="nmcnative-mini-toggle" type="button" aria-pressed="false" title="随机播放" aria-label="开启随机播放"><i class="fa-solid fa-shuffle" aria-hidden="true"></i></button>
                                         <button id="nmcnativeFloatingLyricsLockToggle" class="nmcnative-mini-toggle" type="button" aria-pressed="false" title="锁定悬浮歌词位置" hidden><i class="fa-solid fa-lock-open" aria-hidden="true"></i></button>
                                     </div>
                                     <div class="nmcnative-transport">
@@ -14540,6 +14822,16 @@ function bindEvents() {
             setMessage(error?.message || '切换下一首失败', 'error');
         });
     });
+    element('nmcnativePlayerShuffle')?.addEventListener('click', () => {
+        setShufflePlayback(!shuffleEnabled());
+    });
+    element('nmcnativePlayerLike')?.addEventListener('click', () => {
+        void toggleLikeCurrentSong().catch(error => {
+            setMessage(error?.message || '收藏失败', 'error');
+        });
+    });
+    renderShuffleToggle();
+    renderLikeButton();
     element('nmcnativeContinuousPlayback').addEventListener('change', event => {
         extension_settings[EXTENSION_KEY].continuousPlayback = event.target.checked;
         saveSettingsDebounced();

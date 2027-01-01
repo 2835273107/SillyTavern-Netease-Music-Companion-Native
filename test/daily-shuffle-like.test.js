@@ -1,0 +1,27 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const frontend = fs.readFileSync(path.join(root, 'index.js'), 'utf8');
+const backend = fs.readFileSync(path.join(root, 'plugin', 'index.js'), 'utf8');
+
+test('backend exposes daily recommendation, liked ids and like toggle routes', () => {
+    assert.match(backend, /router\.get\('\/recommend-songs'/);
+    assert.match(backend, /requestNetease\('\/recommend\/songs'/);
+    assert.match(backend, /router\.get\('\/liked-song-ids'/);
+    assert.match(backend, /requestNetease\('\/likelist'/);
+    // Liking writes to the account, so it must verify the expected account uid.
+    assert.match(backend, /router\.post\('\/like-song', wrapRoute\(async \(request, response\) => \{\s*const \{ accountId, cookie \} = requestCookieOrThrow\(request, \{ verifyAccountUid: true \}\)/);
+});
+
+test('frontend wires the daily playlist, shuffle toggle and like button', () => {
+    assert.match(frontend, /id="nmcnativePlayerLike"/);
+    assert.match(frontend, /id="nmcnativePlayerShuffle"/);
+    assert.match(frontend, /playlistId === DAILY_PLAYLIST_ID\s*\? await api\('\/recommend-songs'\)/);
+    assert.match(frontend, /shufflePlayback/);
+    // Like results must be discarded if the account changed mid-request.
+    assert.match(frontend, /await api\('\/like-song'[\s\S]{0,400}assertSameAccount\(startEpoch, accountId, accountUid\)/);
+});

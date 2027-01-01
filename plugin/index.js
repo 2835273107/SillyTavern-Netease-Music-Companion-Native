@@ -2410,9 +2410,7 @@ export async function init(router) {
         });
     }));
 
-    router.get('/user-playlists', wrapRoute(async (request, response) => {
-        const { accountId, account, cookie } = requestCookieOrThrow(request);
-
+    async function resolveRequestUid(accountId, account, cookie) {
         let uid = uidCache.get(accountId);
         if (!uid) {
             const accountResponse = await requestNetease('/user/account', { cookie });
@@ -2425,6 +2423,74 @@ export async function init(router) {
             account.nickname = profile.nickname || account.nickname;
             uidCache.set(accountId, uid);
         }
+        return uid;
+    }
+
+    const songSummary = song => ({
+        id: cleanText(song?.id, 80),
+        name: cleanText(song?.name, 200),
+        artist: (song?.ar || song?.artists || [])
+            .map(item => item?.name)
+            .filter(Boolean)
+            .join(', '),
+        album: cleanText(song?.al?.name || song?.album?.name, 200),
+        duration: Number(song?.dt || song?.duration) || 0,
+        coverUrl: normalizeCoverUrl(song?.al?.picUrl || song?.album?.picUrl),
+    });
+
+    // Daily recommendation (日推). Needs a logged-in cookie; refreshes every day at 6:00 on NetEase's side.
+    router.get('/recommend-songs', wrapRoute(async (request, response) => {
+        const { accountId, cookie } = requestCookieOrThrow(request);
+        const { body } = await requestNetease('/recommend/songs', { cookie });
+        const data = upstreamData(body) || {};
+        const rawSongs = Array.isArray(data.dailySongs)
+            ? data.dailySongs
+            : Array.isArray(body?.recommend) ? body.recommend : [];
+        response.json({
+            accountId,
+            playlistId: 'daily',
+            songs: rawSongs.map(songSummary).filter(song => song.id && song.name),
+        });
+    }));
+
+    // IDs of every song in the account's 「我喜欢的音乐」, so the UI can show a filled heart.
+    router.get('/liked-song-ids', wrapRoute(async (request, response) => {
+        const { accountId, account, cookie } = requestCookieOrThrow(request);
+        const uid = await resolveRequestUid(accountId, account, cookie);
+        const { body } = await requestNetease('/likelist', { params: { uid }, cookie });
+        const rawIds = Array.isArray(body?.ids)
+            ? body.ids
+            : Array.isArray(upstreamData(body)?.ids) ? upstreamData(body).ids : [];
+        response.json({
+            accountId,
+            uid: String(uid),
+            ids: rawIds.map(String).filter(id => /^\d{1,20}$/.test(id)).slice(0, 50000),
+        });
+    }));
+
+    // Like / unlike a song = add to / remove from 「我喜欢的音乐」.
+    router.post('/like-song', wrapRoute(async (request, response) => {
+        const { accountId, cookie } = requestCookieOrThrow(request, { verifyAccountUid: true });
+        const songId = cleanText(request.body?.song_id, 80);
+        if (!/^\d{1,20}$/.test(songId)) {
+            throw new PublicError('song_id 必须是数字歌曲 ID');
+        }
+        const like = request.body?.like !== false;
+        const { body } = await requestNetease('/like', {
+            params: { id: songId, like: like ? 'true' : 'false' },
+            cookie,
+        });
+        const code = Number(body?.code);
+        if (code && code !== 200) {
+            const reason = cleanText(body?.message || body?.msg, 200);
+            throw new PublicError(reason ? `网易云拒绝了操作：${reason}` : `网易云拒绝了操作 (code ${code})`, 502);
+        }
+        response.json({ ok: true, accountId, song_id: songId, liked: like });
+    }));
+
+    router.get('/user-playlists', wrapRoute(async (request, response) => {
+        const { accountId, account, cookie } = requestCookieOrThrow(request);
+        const uid = await resolveRequestUid(accountId, account, cookie);
 
         const { body } = await requestNetease('/user/playlist', {
             params: { uid, limit: 1000 },
