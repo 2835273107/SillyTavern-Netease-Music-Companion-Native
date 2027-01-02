@@ -437,3 +437,24 @@ test('ST Native Important #3, #4, #5: preserves >40-char real reasons without ca
     assert.match(source, /async function runCreateFlow[\s\S]{0,300}const startCharacterName = activeCharacterName\(\)/);
     assert.match(source, /async function runAddToCurrentFlow[\s\S]{0,300}const startCharacterName = activeCharacterName\(\)/);
 });
+
+test('ST Native Secondary API configuration lives in Settings (data-nmcnative-settings-panel="ai") and is removed from Player tab', () => {
+    const source = fs.readFileSync(INDEX_PATH, 'utf8');
+    assert.match(source, /data-nmcnative-settings-tab="ai"[^>]*>副 API</);
+    assert.match(source, /data-nmcnative-settings-panel="ai"/);
+    assert.doesNotMatch(source, /<summary>播放偏好与副 AI<\/summary>/);
+    assert.match(source, /<summary>播放偏好<\/summary>/);
+
+    const playerStart = source.indexOf('data-nmcnative-panel="player"');
+    const discoverStart = source.indexOf('data-nmcnative-panel="discover"');
+    const accountStart = source.indexOf('data-nmcnative-panel="account"');
+    assert.ok(playerStart > 0 && discoverStart > playerStart && accountStart > discoverStart);
+
+    const playerHtml = source.slice(playerStart, discoverStart);
+    const settingsHtml = source.slice(accountStart);
+    assert.doesNotMatch(playerHtml, /id="nmcnativeSecondaryAiUrl"/);
+    assert.doesNotMatch(playerHtml, /id="nmcnativeSecondaryAiSave"/);
+    assert.match(settingsHtml, /id="nmcnativeSecondaryAiUrl"/);
+    assert.match(settingsHtml, /id="nmcnativeSecondaryAiKey"/);
+    assert.match(settingsHtml, /id="nmcnativeSecondaryAiSave"/);
+});

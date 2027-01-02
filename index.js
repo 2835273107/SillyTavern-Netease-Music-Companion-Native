@@ -4314,7 +4314,7 @@ async function importUserFloatingLyricsPresetsFromFile(file) {
 }
 
 function activateSettingsSubtab(subtab) {
-    const selected = ['account', 'ui', 'lyrics', 'prompts'].includes(subtab) ? subtab : 'account';
+    const selected = ['account', 'ai', 'ui', 'lyrics', 'prompts'].includes(subtab) ? subtab : 'account';
     state.settingsSubtab = selected;
     document.querySelectorAll('[data-nmcnative-settings-tab]').forEach(btn => {
         const active = btn.dataset.nmcnativeSettingsTab === selected;
@@ -14442,7 +14442,7 @@ function injectStyles() {
         /* Segmented Settings Sub-tabs & iOS Grouped Appearance Studio */
         .nmcnative-app-core .nmcnative-settings-seg {
             display: grid;
-            grid-template-columns: repeat(4, minmax(0, 1fr));
+            grid-template-columns: repeat(5, minmax(0, 1fr));
             gap: 2px;
             padding: 3px;
             margin-bottom: 14px;
@@ -14451,11 +14451,11 @@ function injectStyles() {
         }
         .nmcnative-app-core .nmcnative-settings-seg button {
             min-height: 29px;
-            padding: 0 4px;
+            padding: 0 2px;
             border-radius: 8px;
             background: transparent;
             color: var(--nmc-sub);
-            font-size: .74rem;
+            font-size: .72rem;
             font-weight: 500;
             white-space: nowrap;
             box-shadow: none;
@@ -15570,8 +15570,8 @@ function panelHtml() {
                                     </div>
                                 </details>
 
-                                <details id="nmcnativeSecondaryAiDetails" class="nmcnative-sheet">
-                                    <summary>播放偏好与副 AI</summary>
+                                <details id="nmcnativePlaybackPrefsDetails" class="nmcnative-sheet">
+                                    <summary>播放偏好</summary>
                                     <div class="nmcnative-sheet-body">
                                         <div class="nmcnative-toggle-list">
                                             <label class="nmcnative-toggle"><input id="nmcnativeContinuousPlayback" type="checkbox"><span>自动连播</span></label>
@@ -15580,37 +15580,6 @@ function panelHtml() {
                                             <label class="nmcnative-toggle"><input id="nmcnativeLyricTranslation" type="checkbox"><span>显示外语歌词翻译</span></label>
                                             <label class="nmcnative-toggle"><input id="nmcnativeConversationTools" type="checkbox"><span data-nmcnative-char-template="允许 {char} 在对话中点歌（工具调用）">允许角色在对话中点歌（工具调用）</span></label>
                                         </div>
-                                        <div class="nmcnative-sub-divider"></div>
-                                        <div class="nmcnative-toggle-list">
-                                            <label class="nmcnative-toggle"><input id="nmcnativeSecondaryAiEnabled" type="checkbox"><span>启用独立副 AI 接口</span></label>
-                                        </div>
-                                        <div class="nmcnative-grid">
-                                            <div class="nmcnative-field nmcnative-field-wide">
-                                                <label for="nmcnativeSecondaryAiUrl">API URL</label>
-                                                <input id="nmcnativeSecondaryAiUrl" type="url" spellcheck="false" placeholder="https://example.com/v1">
-                                            </div>
-                                            <div class="nmcnative-field nmcnative-field-wide">
-                                                <label for="nmcnativeSecondaryAiKey">API Key</label>
-                                                <input id="nmcnativeSecondaryAiKey" type="password" autocomplete="off">
-                                            </div>
-                                            <div class="nmcnative-field">
-                                                <label for="nmcnativeSecondaryAiModel">模型</label>
-                                                <input id="nmcnativeSecondaryAiModel" type="text" spellcheck="false" list="nmcnativeSecondaryAiModels" placeholder="模型 ID">
-                                                <datalist id="nmcnativeSecondaryAiModels"></datalist>
-                                            </div>
-                                            <div class="nmcnative-field">
-                                                <label for="nmcnativeSecondaryAiMaxTokens">最大长度</label>
-                                                <input id="nmcnativeSecondaryAiMaxTokens" type="number" min="64" max="8192" step="64" value="512">
-                                            </div>
-                                        </div>
-                                        <div class="nmcnative-check-pills">
-                                            <label class="nmcnative-check-pill"><input id="nmcnativeSecondaryAiPlaylist" type="checkbox"><span>挑歌</span></label>
-                                            <label class="nmcnative-check-pill"><input id="nmcnativeSecondaryAiAutoNext" type="checkbox"><span>连播</span></label>
-                                            <label class="nmcnative-check-pill"><input id="nmcnativeSecondaryAiComment" type="checkbox"><span>乐评</span></label>
-                                            <label class="nmcnative-check-pill"><input id="nmcnativeSecondaryAiPrivate" type="checkbox"><span>私信</span></label>
-                                        </div>
-                                        <button id="nmcnativeSecondaryAiSave" class="nmcnative-wide-button" type="button">保存并测试副 AI</button>
-                                        <p id="nmcnativeSecondaryAiStatus" class="nmcnative-status-line">默认使用酒馆主 AI</p>
                                     </div>
                                 </details>
                             </div>
@@ -15833,6 +15802,7 @@ function panelHtml() {
                         <section class="nmcnative-section" data-nmcnative-panel="account" data-active="false">
                             <div class="nmcnative-settings-seg" role="tablist" aria-label="设置与外观">
                                 <button type="button" class="active" data-nmcnative-settings-tab="account" aria-selected="true">账号</button>
+                                <button type="button" data-nmcnative-settings-tab="ai" aria-selected="false">副 API</button>
                                 <button type="button" data-nmcnative-settings-tab="ui" aria-selected="false">皮肤</button>
                                 <button type="button" data-nmcnative-settings-tab="lyrics" aria-selected="false">歌词</button>
                                 <button type="button" data-nmcnative-settings-tab="prompts" aria-selected="false">提示词</button>
@@ -15878,6 +15848,43 @@ function panelHtml() {
                                             </div>
                                         </div>
                                     </details>
+                                </div>
+                            </div>
+
+                            <div id="nmcnativeSecondaryAiDetails" class="nmcnative-settings-pane" data-nmcnative-settings-panel="ai" data-active="false">
+                                <div class="nmcnative-plain-block">
+                                    <h4 class="nmcnative-shelf-title">独立副 AI 分流</h4>
+                                    <p class="nmcnative-note">可选配置 OpenAI 兼容接口分担挑歌、自动连播选曲、写乐评与回私信任务；失败时自动回退酒馆主 AI。</p>
+                                    <div class="nmcnative-toggle-list">
+                                        <label class="nmcnative-toggle"><input id="nmcnativeSecondaryAiEnabled" type="checkbox"><span>启用独立副 AI 接口</span></label>
+                                    </div>
+                                    <div class="nmcnative-grid">
+                                        <div class="nmcnative-field nmcnative-field-wide">
+                                            <label for="nmcnativeSecondaryAiUrl">API URL</label>
+                                            <input id="nmcnativeSecondaryAiUrl" type="url" spellcheck="false" placeholder="https://example.com/v1">
+                                        </div>
+                                        <div class="nmcnative-field nmcnative-field-wide">
+                                            <label for="nmcnativeSecondaryAiKey">API Key</label>
+                                            <input id="nmcnativeSecondaryAiKey" type="password" autocomplete="off">
+                                        </div>
+                                        <div class="nmcnative-field">
+                                            <label for="nmcnativeSecondaryAiModel">模型</label>
+                                            <input id="nmcnativeSecondaryAiModel" type="text" spellcheck="false" list="nmcnativeSecondaryAiModels" placeholder="模型 ID">
+                                            <datalist id="nmcnativeSecondaryAiModels"></datalist>
+                                        </div>
+                                        <div class="nmcnative-field">
+                                            <label for="nmcnativeSecondaryAiMaxTokens">最大长度</label>
+                                            <input id="nmcnativeSecondaryAiMaxTokens" type="number" min="64" max="8192" step="64" value="512">
+                                        </div>
+                                    </div>
+                                    <div class="nmcnative-check-pills">
+                                        <label class="nmcnative-check-pill"><input id="nmcnativeSecondaryAiPlaylist" type="checkbox"><span>挑歌</span></label>
+                                        <label class="nmcnative-check-pill"><input id="nmcnativeSecondaryAiAutoNext" type="checkbox"><span>连播</span></label>
+                                        <label class="nmcnative-check-pill"><input id="nmcnativeSecondaryAiComment" type="checkbox"><span>乐评</span></label>
+                                        <label class="nmcnative-check-pill"><input id="nmcnativeSecondaryAiPrivate" type="checkbox"><span>私信</span></label>
+                                    </div>
+                                    <button id="nmcnativeSecondaryAiSave" class="nmcnative-wide-button" type="button">保存并测试副 AI</button>
+                                    <p id="nmcnativeSecondaryAiStatus" class="nmcnative-status-line">默认使用酒馆主 AI</p>
                                 </div>
                             </div>
 
