@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.0
+
+- **Floating Lyrics Ball Yield, Panel Button & Optional Single-Line Slim Pill (`悬浮歌词面板键与单句细胶囊模式`)**: Automatically hides the desktop floating music capsule while floating lyrics is active (restoring it on close without mutating the saved toggle), adds an open/close panel button (`panel`) and one-tap single-line mode toggle (`单`) to the floating lyrics toolbar, and introduces an optional ~34px single-line rounded pill mode (`单句细胶囊模式`) with viewport-edge toolbar clamping so lyrics minimize chat text occlusion.
+- **NetEase Native Heartbeat Mode (`网易云原生心动模式`)**: Added `GET /intelligence-list` (`/playmode/intelligence/list`), integrated Heartbeat Mode as the 4th playback mode (`列表循环` → `单曲循环` → `随机播放` → `心动模式`) and as a dedicated `心动模式` action button inside `我喜欢的音乐`, supporting uninterrupted active-song queue continuation, automatic background tail refills, and multi-account token isolation.
+- **Persistent Character Recommendation History (`角色荐歌记录`)**: Preserves full character recommendation quotes (up to 160 chars) across `新建歌单`, `添至已有歌单`, and `自动选下一首`, surfaced via a new `角色荐歌记录` collapsible card in the `挑歌` tab (with `全部 / 当前角色` filtering, click-to-play, single delete, and inline two-tap clear) plus a live quote echo below the artist name in the `播放` tab.
+- **Secondary API Relocated to Settings (`设置 → 副 API`)**: Moved independent Secondary AI configuration out of the Player tab's playback preferences sheet into its own `副 API` sub-tab inside `设置`.
+
 ## 2.1.1
 
 - **Unified Song + Playlist Search in Discover (`发现` 歌曲与歌单联合搜索)**: Moved song search out of the player playlist drawer (keeping the drawer focused on `歌单 / 曲目`) into the top of the `发现` tab, backed by `GET /discover/search` (`type=all|songs|playlists`) so a single search returns matching songs (with album cover thumbnails, instant playback, and `播放全部`) and playlists side by side with `全部 / 单曲 / 歌单` filtering and pagination.
