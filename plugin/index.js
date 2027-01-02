@@ -2488,6 +2488,132 @@ export async function init(router) {
         response.json({ ok: true, accountId, song_id: songId, liked: like });
     }));
 
+    // NetEase native Heartbeat / Intelligence Mode (/playmode/intelligence/list).
+    router.get('/intelligence-list', wrapRoute(async (request, response) => {
+        const { accountId, account, cookie } = requestCookieOrThrow(request);
+        let playlistId = cleanText(request.query?.playlist_id, 80);
+        let seedSongId = cleanText(request.query?.song_id, 80);
+        const startSongId = cleanText(request.query?.start_song_id, 80);
+
+        if (playlistId && !/^\d{1,20}$/.test(playlistId)) {
+            throw new PublicError('playlist_id 必须是数字歌单 ID');
+        }
+        if (seedSongId && !/^\d{1,20}$/.test(seedSongId)) {
+            throw new PublicError('song_id 必须是数字歌曲 ID');
+        }
+        if (startSongId && !/^\d{1,20}$/.test(startSongId)) {
+            throw new PublicError('start_song_id 必须是数字歌曲 ID');
+        }
+
+        let uid = '';
+        if (!playlistId) {
+            uid = await resolveRequestUid(accountId, account, cookie);
+            const { body: plBody } = await requestNetease('/user/playlist', {
+                params: { uid, limit: 200 },
+                cookie,
+            });
+            const plData = upstreamData(plBody) || {};
+            const playlists = Array.isArray(plData.playlist) ? plData.playlist : [];
+            const likedPlaylist = playlists.find(item => Number(item?.specialType) === 5);
+            if (!likedPlaylist?.id) {
+                throw new PublicError('未找到账号的「我喜欢的音乐」歌单，无法开启心动模式');
+            }
+            playlistId = cleanText(likedPlaylist.id, 80);
+        }
+
+        let seedSong = null;
+        if (!seedSongId) {
+            uid = uid || await resolveRequestUid(accountId, account, cookie);
+            let likedIds = [];
+            try {
+                const { body: likeBody } = await requestNetease('/likelist', { params: { uid }, cookie });
+                const rawIds = Array.isArray(likeBody?.ids)
+                    ? likeBody.ids
+                    : Array.isArray(upstreamData(likeBody)?.ids) ? upstreamData(likeBody).ids : [];
+                likedIds = rawIds.map(id => cleanText(id, 80)).filter(id => /^\d{1,20}$/.test(id));
+            } catch {
+                likedIds = [];
+            }
+            if (!likedIds.length) {
+                try {
+                    const { body: trackBody } = await requestNetease('/playlist/track/all', {
+                        params: { id: playlistId, limit: 200, offset: 0 },
+                        cookie,
+                    });
+                    const rawTracks = Array.isArray(trackBody?.songs)
+                        ? trackBody.songs
+                        : Array.isArray(upstreamData(trackBody)?.songs) ? upstreamData(trackBody).songs : [];
+                    if (rawTracks.length) {
+                        const picked = rawTracks[Math.floor(Math.random() * rawTracks.length)];
+                        const summary = songSummary(picked);
+                        if (summary.id && summary.name) {
+                            seedSongId = summary.id;
+                            seedSong = summary;
+                        }
+                    }
+                } catch {
+                    // Handled by empty check below.
+                }
+            } else {
+                seedSongId = likedIds[Math.floor(Math.random() * likedIds.length)];
+            }
+
+            if (!seedSongId) {
+                throw new PublicError('「我喜欢的音乐」暂无歌曲，先点亮几颗红心再开启心动模式吧');
+            }
+            if (!seedSong) {
+                try {
+                    const { body: detailBody } = await requestNetease('/song/detail', {
+                        params: { ids: seedSongId },
+                        cookie,
+                    });
+                    const detailSongs = Array.isArray(detailBody?.songs)
+                        ? detailBody.songs
+                        : Array.isArray(upstreamData(detailBody)?.songs) ? upstreamData(detailBody).songs : [];
+                    const firstDetail = detailSongs[0] ? songSummary(detailSongs[0]) : null;
+                    if (firstDetail?.id && firstDetail?.name) {
+                        seedSong = firstDetail;
+                    }
+                } catch {
+                    seedSong = null;
+                }
+            }
+        }
+
+        const { body } = await requestNetease('/playmode/intelligence/list', {
+            params: {
+                id: seedSongId,
+                pid: playlistId,
+                sid: startSongId || seedSongId,
+                count: 1,
+            },
+            cookie,
+        });
+        const rawItems = Array.isArray(body?.data)
+            ? body.data
+            : Array.isArray(upstreamData(body)) ? upstreamData(body) : [];
+        const seen = new Set([seedSongId]);
+        const songs = [];
+        for (const item of rawItems) {
+            const summary = songSummary(item?.songInfo || item);
+            if (!summary.id || !summary.name || seen.has(summary.id)) {
+                continue;
+            }
+            seen.add(summary.id);
+            songs.push({
+                ...summary,
+                recommended: Boolean(item?.recommended),
+            });
+        }
+        response.json({
+            accountId,
+            playlistId,
+            seedSongId,
+            seedSong,
+            songs,
+        });
+    }));
+
     // ---- Discover (like the NetEase mobile app: recommended playlists, charts, categories, playlist search)
     const playlistCard = playlist => ({
         id: cleanText(playlist?.id, 80),
