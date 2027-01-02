@@ -195,3 +195,129 @@ test('GET /intelligence-list auto-resolves liked playlist & seed song, unwraps s
         fs.rmSync(tempDir, { recursive: true, force: true });
     }
 });
+
+import vm from 'node:vm';
+
+const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const INDEX_PATH = path.join(ROOT_DIR, 'index.js');
+
+function loadFrontendHelpers() {
+    const source = fs.readFileSync(INDEX_PATH, 'utf8');
+    const start = source.indexOf('const MAX_CHARACTER_RECOMMENDATIONS = 200;');
+    const end = source.indexOf('// --- END_COMPANION_PURE_HELPERS ---');
+    assert.ok(start > 0 && end > start, 'pure helper markers not found in index.js');
+    const context = { URL };
+    vm.createContext(context);
+    vm.runInContext(`${source.slice(start, end)}
+        this.helpers = {
+            MAX_CHARACTER_RECOMMENDATIONS,
+            shouldShowFloatingBall,
+            normalizeCharacterRecommendationRecord,
+            normalizeCharacterRecommendations,
+            mergeCharacterRecommendations,
+            findSongRecommendation,
+            buildHeartbeatQueue,
+        };`, context);
+    return context.helpers;
+}
+
+test('ST Native shouldShowFloatingBall yields to floatingLyrics without mutating floatingBall preference', () => {
+    const { shouldShowFloatingBall } = loadFrontendHelpers();
+    const bothEnabled = { floatingBall: true, floatingLyrics: true };
+    assert.equal(shouldShowFloatingBall(bothEnabled), false);
+    assert.equal(bothEnabled.floatingBall, true);
+    assert.equal(shouldShowFloatingBall({ floatingBall: true, floatingLyrics: false }), true);
+    assert.equal(shouldShowFloatingBall({ floatingBall: false, floatingLyrics: false }), false);
+});
+
+test('ST Native character recommendation helpers sanitize XSS/URLs, deduplicate, cap at 200, and prefer active character', () => {
+    const {
+        MAX_CHARACTER_RECOMMENDATIONS,
+        normalizeCharacterRecommendations,
+        mergeCharacterRecommendations,
+        findSongRecommendation,
+    } = loadFrontendHelpers();
+
+    const sanitized = normalizeCharacterRecommendations([
+        null,
+        { songId: '', reason: '空ID' },
+        {
+            songId: '186016',
+            songName: '晴天<script>alert(1)</script>',
+            artist: '周杰伦',
+            coverUrl: 'javascript:alert(1)',
+            reason: '我想把这首晴天放给你听',
+            characterName: '夏以昼',
+            source: 'create',
+            createdAt: 1700000100000,
+        },
+        {
+            songId: '186017',
+            songName: '七里香',
+            artist: '周杰伦',
+            coverUrl: 'https://p2.music.126.net/ok.jpg',
+            reason: '这句词很适合今晚的你和我',
+            characterName: '祁煜',
+            source: 'invalid',
+            createdAt: 1700000200000,
+        },
+    ]);
+    assert.equal(sanitized.length, 2);
+    assert.equal(sanitized[0].songName, '晴天');
+    assert.equal(sanitized[0].coverUrl, '');
+    assert.equal(sanitized[1].coverUrl, 'https://p2.music.126.net/ok.jpg');
+
+    const multiChar = mergeCharacterRecommendations(sanitized, [{
+        songId: '186017',
+        songName: '七里香',
+        reason: '我听见窗外有风，就想切这首给你',
+        characterName: '沈星回',
+        source: 'autoNext',
+        createdAt: 1700000400000,
+    }]);
+    assert.equal(multiChar.length, 3);
+    assert.equal(findSongRecommendation(multiChar, '186017', '祁煜')?.characterName, '祁煜');
+    assert.equal(findSongRecommendation(multiChar, '186017', '路人')?.characterName, '沈星回');
+
+    const many = Array.from({ length: 215 }, (_, idx) => ({
+        songId: String(1000 + idx),
+        songName: `歌${idx}`,
+        reason: `我挑给你的第${idx}首`,
+        characterName: '角色A',
+        createdAt: 1700000000000 + idx,
+    }));
+    assert.equal(mergeCharacterRecommendations([], many).length, MAX_CHARACTER_RECOMMENDATIONS);
+});
+
+test('ST Native buildHeartbeatQueue places seedSong first and deduplicates repeated track IDs', () => {
+    const { buildHeartbeatQueue } = loadFrontendHelpers();
+    const queue = buildHeartbeatQueue({ id: '101', name: '种子' }, [
+        { id: '101', name: '种子重复' },
+        { id: '202', name: '新歌1' },
+        { id: '202', name: '新歌1重复' },
+    ]);
+    assert.deepEqual(Array.from(queue, s => s.id), ['101', '202']);
+});
+
+test('ST Native index.js wires floating lyrics panel button, single-line pill mode, 4-state heartbeat playMode, accountEpoch guard, and recommendation history UI', () => {
+    const source = fs.readFileSync(INDEX_PATH, 'utf8');
+    assert.match(source, /data-float-action="panel"/);
+    assert.match(source, /data-float-action="single"/);
+    assert.match(source, /id="nmcnativeFloatingLyricsSingleLine"/);
+    assert.match(source, /data-single-line/);
+    assert.match(source, /shouldShowFloatingBall\(/);
+    assert.match(source, /shuffle:\s*\{[\s\S]{0,160}next:\s*'heartbeat'/);
+    assert.match(source, /heartbeat:\s*\{[\s\S]{0,160}label:\s*'心动模式'[\s\S]{0,160}next:\s*'loop'/);
+    assert.match(source, /id="nmcnativeTracksHeartbeat"/);
+    assert.match(source, /\/intelligence-list/);
+    assert.match(source, /async function activateHeartbeatMode[\s\S]{0,2200}state\.accountEpoch !== startEpoch/);
+    assert.match(source, /async function activateHeartbeatMode[\s\S]{0,2600}setPlayMode\('loop'/);
+    assert.match(source, /id="nmcnativeRecHistoryDetails"/);
+    assert.match(source, /id="nmcnativeRecHistoryCount"/);
+    assert.match(source, /id="nmcnativeRecHistoryList"/);
+    assert.match(source, /id="nmcnativeRecClearBtn"/);
+    assert.match(source, /id="nmcnativePlayerRecNote"/);
+    assert.match(source, /source:\s*'create'/);
+    assert.match(source, /source:\s*'add'/);
+    assert.match(source, /source:\s*'autoNext'/);
+});
