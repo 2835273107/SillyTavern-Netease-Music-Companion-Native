@@ -212,6 +212,8 @@ function loadFrontendHelpers() {
         this.helpers = {
             MAX_CHARACTER_RECOMMENDATIONS,
             shouldShowFloatingBall,
+            extractPersistedRecommendationReason,
+            computeFloatingBarShiftPx,
             normalizeCharacterRecommendationRecord,
             normalizeCharacterRecommendations,
             mergeCharacterRecommendations,
@@ -219,6 +221,60 @@ function loadFrontendHelpers() {
             buildHeartbeatQueue,
         };`, context);
     return context.helpers;
+}
+
+function loadHeartbeatFlowHarness({ apiImpl }) {
+    const source = fs.readFileSync(INDEX_PATH, 'utf8');
+    const pureStart = source.indexOf('const MAX_CHARACTER_RECOMMENDATIONS = 200;');
+    const pureEnd = source.indexOf('// --- END_COMPANION_PURE_HELPERS ---');
+    const hbStart = source.indexOf('function resetHeartbeatState()');
+    const hbEnd = source.indexOf('// --- END_HEARTBEAT_FLOW ---');
+    assert.ok(hbStart > 0 && hbEnd > hbStart, 'heartbeat flow markers not found in index.js');
+
+    const messages = [];
+    const state = {
+        statusLoaded: true,
+        loggedIn: true,
+        accountEpoch: 1,
+        heartbeatBusy: false,
+        heartbeatToken: 0,
+        heartbeatPlaylistId: '',
+        playerPlaylists: [{ id: '8888', name: '我喜欢的音乐', isLiked: true }],
+        playerPlaylistTracks: [],
+        playerSong: null,
+        playerQueue: [],
+        playerQueueIndex: 0,
+        playerSelectionSource: 'playlist',
+    };
+    let mode = 'loop';
+    const context = {
+        URL,
+        URLSearchParams,
+        DAILY_PLAYLIST_ID: 'daily',
+        state,
+        currentPlayMode: () => mode,
+        heartbeatEnabled: () => mode === 'heartbeat',
+        setPlayMode: next => {
+            mode = next;
+            if (next !== 'heartbeat') {
+                state.heartbeatBusy = false;
+                state.heartbeatToken += 1;
+            }
+        },
+        setMessage: (text, kind) => { messages.push({ text, kind }); },
+        api: apiImpl,
+        loadPlayerSong: async (song, opts) => {
+            state.playerSong = song;
+            if (Array.isArray(opts?.queue)) {
+                state.playerQueue = opts.queue;
+            }
+        },
+        renderPlayerPlaylistTrackChoices: () => {},
+    };
+    vm.createContext(context);
+    vm.runInContext(`${source.slice(pureStart, pureEnd)}\n${source.slice(hbStart, hbEnd)}
+        this.flow = { resetHeartbeatState, activateHeartbeatMode, refillHeartbeatQueueIfNeeded };`, context);
+    return { state, messages, getMode: () => mode, setMode: m => context.setPlayMode(m), ...context.flow };
 }
 
 test('ST Native shouldShowFloatingBall yields to floatingLyrics without mutating floatingBall preference', () => {
@@ -320,4 +376,64 @@ test('ST Native index.js wires floating lyrics panel button, single-line pill mo
     assert.match(source, /source:\s*'create'/);
     assert.match(source, /source:\s*'add'/);
     assert.match(source, /source:\s*'autoNext'/);
+});
+
+test('ST Native Important #1 & #2: activateHeartbeatMode rejects empty songs[] without wiping active queue, and isolates accountEpoch switches & rapid mode toggles', async () => {
+    const h1 = loadHeartbeatFlowHarness({
+        apiImpl: async () => ({ playlistId: '8888', seedSongId: '10', songs: [] }),
+    });
+    h1.state.playerSong = { id: '10', name: '现播曲' };
+    h1.state.playerQueue = [{ id: '10', name: '现播曲' }, { id: '20', name: '原队列下一首' }];
+    await h1.activateHeartbeatMode({ fromLikedDrawer: false });
+    assert.equal(h1.getMode(), 'loop');
+    assert.equal(h1.state.playerQueue.length, 2);
+    assert.equal(h1.state.playerQueue[1].id, '20');
+
+    let rejectFirst;
+    const h2 = loadHeartbeatFlowHarness({
+        apiImpl: () => new Promise((_, reject) => { rejectFirst = reject; }),
+    });
+    const pendingSwitch = h2.activateHeartbeatMode({ fromLikedDrawer: false });
+    h2.state.heartbeatPlaylistId = '8888';
+    h2.state.accountEpoch += 1;
+    h2.resetHeartbeatState();
+    assert.equal(h2.state.heartbeatBusy, false);
+    assert.equal(h2.state.heartbeatPlaylistId, '');
+    const msgCountBeforeReject = h2.messages.length;
+    rejectFirst(new Error('旧账号请求超时'));
+    await pendingSwitch;
+    assert.equal(h2.messages.length, msgCountBeforeReject);
+
+    let resolveThird;
+    const h3 = loadHeartbeatFlowHarness({
+        apiImpl: () => new Promise(resolve => { resolveThird = resolve; }),
+    });
+    h3.state.playerSong = { id: '10', name: '现播曲' };
+    h3.state.playerQueue = [{ id: '10', name: '现播曲' }, { id: '20', name: '原队列2' }];
+    const pendingToggle = h3.activateHeartbeatMode({ fromLikedDrawer: false });
+    h3.setMode('loop');
+    resolveThird({ playlistId: '8888', seedSongId: '10', songs: [{ id: '99', name: '迟到心动曲' }] });
+    await pendingToggle;
+    assert.equal(h3.getMode(), 'loop');
+    assert.equal(h3.state.playerQueue[1].id, '20');
+});
+
+test('ST Native Important #3, #4, #5: preserves >40-char real reasons without canned fabrication, clamps single-line float bar within viewport, and captures startCharacterName pre-await', () => {
+    const { extractPersistedRecommendationReason, computeFloatingBarShiftPx } = loadFrontendHelpers();
+
+    const longQuote = '我刚才听见前奏里的吉他声，一下子就想起昨晚和你并肩走过那条安静的街，所以想把副歌这句放给你听。';
+    assert.equal(extractPersistedRecommendationReason(longQuote), longQuote);
+    assert.equal(extractPersistedRecommendationReason('   '), '');
+    assert.equal(extractPersistedRecommendationReason('这首歌非常贴合角色设定与气质'), '');
+
+    const leftShift = computeFloatingBarShiftPx({ left: 8, width: 112 }, 320, 390, 14);
+    assert.equal(8 + 56 - 160 + leftShift, 14);
+    const rightShift = computeFloatingBarShiftPx({ left: 270, width: 112 }, 320, 390, 14);
+    assert.equal(270 + 56 + 160 + rightShift, 390 - 14);
+
+    const source = fs.readFileSync(INDEX_PATH, 'utf8');
+    assert.doesNotMatch(source, /\.scrollIntoView\?\.\(/);
+    assert.match(source, /async function playNextPlayerSong[\s\S]{0,600}const startCharacterName = activeCharacterName\(\)/);
+    assert.match(source, /async function runCreateFlow[\s\S]{0,300}const startCharacterName = activeCharacterName\(\)/);
+    assert.match(source, /async function runAddToCurrentFlow[\s\S]{0,300}const startCharacterName = activeCharacterName\(\)/);
 });

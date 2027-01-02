@@ -859,6 +859,7 @@ const state = {
     uiPresetDeleteConfirmTimer: null,
     settingsSubtab: 'account',
     heartbeatBusy: false,
+    heartbeatToken: 0,
     heartbeatPlaylistId: '',
     recHistoryFilter: 'all',
     recClearConfirmUntil: 0,
@@ -984,12 +985,49 @@ function shouldShowFloatingBall(settings) {
 
 function cleanRecField(value, maxLength = 160) {
     return String(value ?? '')
+        .replace(/<!--\s*(?:START|BEGIN):?\s*THINKING\s*-->[\s\S]*?<!--\s*(?:END|STOP):?\s*THINKING\s*-->/gi, ' ')
+        .replace(/<(?:thinking|think|analysis|reasoning|scratchpad|script|style)\b[^>]*>[\s\S]*?<\/(?:thinking|think|analysis|reasoning|scratchpad|script|style)>/gi, ' ')
         .replace(/[\u0000-\u001f\u007f]/g, ' ')
-        .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
         .replace(/<\/?[a-z][^>]*>/gi, ' ')
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, maxLength);
+}
+
+function extractPersistedRecommendationReason(value, maxLength = 160) {
+    const cleaned = cleanRecField(value, maxLength)
+        .replace(/^[“”"'「」]+|[“”"'「」]+$/g, '')
+        .trim();
+    if (!cleaned || /^(?:无|暂无|none|null)$/i.test(cleaned)) {
+        return '';
+    }
+    if (/贴合|符合|体现|气质|人设|角色设定|这首适合/.test(cleaned)) {
+        return '';
+    }
+    return cleaned.slice(0, maxLength);
+}
+
+function computeFloatingBarShiftPx(pillRect, barWidth, viewportWidth, margin = 14) {
+    const left = Number(pillRect?.left) || 0;
+    const width = Number(pillRect?.width) || 0;
+    const bWidth = Math.max(0, Number(barWidth) || 0);
+    const vWidth = Math.max(0, Number(viewportWidth) || 0);
+    if (!bWidth || !vWidth || width <= 0) {
+        return 0;
+    }
+    const centerX = left + width / 2;
+    if (bWidth + margin * 2 >= vWidth) {
+        return vWidth / 2 - centerX;
+    }
+    const barLeft = centerX - bWidth / 2;
+    const barRight = centerX + bWidth / 2;
+    if (barLeft < margin) {
+        return margin - barLeft;
+    }
+    if (barRight > vWidth - margin) {
+        return vWidth - margin - barRight;
+    }
+    return 0;
 }
 
 function safeRecCoverUrl(value) {
@@ -2631,7 +2669,7 @@ async function checkQr(key, targetAccountId, token) {
             keepPolling = false;
             stopLoginPolling();
             closeQrPanel();
-            state.accountEpoch += 1;
+            state.accountEpoch += 1; resetHeartbeatState();
             const loggedInAccountId = String(result.accountId || targetAccountId);
             state.activeAccountId = loggedInAccountId;
             state.activeAccountUid = String(result.userId || '');
@@ -5679,6 +5717,10 @@ function syncFloatingLyricsBarSide(node) {
     }
     const rect = node.getBoundingClientRect();
     node.classList.toggle('nmcnative-float-bar-below', rect.height > 0 && rect.top < 50);
+    const bar = node.querySelector('.nmcnative-float-bar');
+    const viewport = floatingViewportSize();
+    const shiftPx = computeFloatingBarShiftPx(rect, bar?.offsetWidth || 300, viewport.width, 14);
+    node.style.setProperty('--nmc-bar-shift', `${Math.round(shiftPx)}px`);
 }
 
 function applyFloatingLyricsPosition(node) {
@@ -6024,6 +6066,9 @@ function setFloatingLyricsExpanded(node, expanded) {
     }
     node.classList.toggle('nmcnative-float-expanded', Boolean(expanded));
     node.title = expanded ? '按住任意位置拖动 · 点击收起' : '按住任意位置拖动 · 点击常驻工具栏';
+    if (expanded) {
+        syncFloatingLyricsBarSide(node);
+    }
     if (node.classList.contains('nmcnative-float-placed')) {
         applyFloatingLyricsPosition(node);
     }
@@ -6104,6 +6149,7 @@ function renderFloatingLyrics() {
     if ((wasHidden || prevSingleLine !== String(singleLine)) && node.classList.contains('nmcnative-float-placed')) {
         applyFloatingLyricsPosition(node);
     }
+    syncFloatingLyricsBarSide(node);
 }
 
 function updateLyricOptionControls() {
@@ -7069,6 +7115,10 @@ function renderPlayModeButton() {
 
 function setPlayMode(mode, { notify = true } = {}) {
     const next = PLAY_MODES[mode] ? mode : 'loop';
+    if (next !== 'heartbeat') {
+        state.heartbeatBusy = false;
+        state.heartbeatToken += 1;
+    }
     extension_settings[EXTENSION_KEY].playMode = next;
     saveSettingsDebounced();
     applyPlayModeToAudio();
@@ -7110,6 +7160,12 @@ function renderTrackActions() {
     }
 }
 
+function resetHeartbeatState() {
+    state.heartbeatPlaylistId = '';
+    state.heartbeatBusy = false;
+    state.heartbeatToken += 1;
+}
+
 async function activateHeartbeatMode({ fromLikedDrawer = false } = {}) {
     if (state.statusLoaded && !state.loggedIn) {
         setPlayMode('loop', { notify: false });
@@ -7120,8 +7176,9 @@ async function activateHeartbeatMode({ fromLikedDrawer = false } = {}) {
         return;
     }
     const startEpoch = state.accountEpoch;
-    state.heartbeatBusy = true;
     setPlayMode('heartbeat', { notify: false });
+    const reqToken = ++state.heartbeatToken;
+    state.heartbeatBusy = true;
     setMessage('正在获取网易云「心动模式」推荐队列...', 'info');
     try {
         const likedPlaylist = state.playerPlaylists.find(
@@ -7147,12 +7204,18 @@ async function activateHeartbeatMode({ fromLikedDrawer = false } = {}) {
         }
         const querySuffix = params.toString() ? `?${params.toString()}` : '';
         const result = await api(`/intelligence-list${querySuffix}`, { timeoutMs: 30_000 });
-        if (state.accountEpoch !== startEpoch) {
+        if (state.accountEpoch !== startEpoch || state.heartbeatToken !== reqToken || !heartbeatEnabled()) {
+            return;
+        }
+        const apiSongs = Array.isArray(result?.songs) ? result.songs : [];
+        if (!apiSongs.length) {
+            setPlayMode('loop', { notify: false });
+            setMessage('「我喜欢的音乐」暂无可用心动推荐曲目，已切回列表循环。', 'warning');
             return;
         }
         state.heartbeatPlaylistId = String(result?.playlistId || likedPlaylist?.id || '');
-        const effectiveSeed = seedCandidate || result?.seedSong || result?.songs?.[0] || null;
-        const queue = buildHeartbeatQueue(effectiveSeed, result?.songs || []);
+        const effectiveSeed = seedCandidate || result?.seedSong || apiSongs[0] || null;
+        const queue = buildHeartbeatQueue(effectiveSeed, apiSongs);
         if (!queue.length) {
             setPlayMode('loop', { notify: false });
             setMessage('未能获取到心动模式推荐曲目，已切回列表循环。', 'warning');
@@ -7169,15 +7232,23 @@ async function activateHeartbeatMode({ fromLikedDrawer = false } = {}) {
             return;
         }
         await loadPlayerSong(queue[0], { autoplay: Boolean(fromLikedDrawer), queue });
+        if (state.accountEpoch !== startEpoch || state.heartbeatToken !== reqToken || !heartbeatEnabled()) {
+            return;
+        }
         renderPlayerPlaylistTrackChoices();
         setMessage(`已开启「心动模式」，共准备 ${queue.length} 首心动曲目。`, 'success');
     } catch (error) {
-        if (state.accountEpoch === startEpoch && currentPlayMode() === 'heartbeat') {
+        if (state.accountEpoch !== startEpoch || state.heartbeatToken !== reqToken) {
+            return;
+        }
+        if (currentPlayMode() === 'heartbeat') {
             setPlayMode('loop', { notify: false });
         }
         setMessage(error?.message || '开启心动模式失败，已切回列表循环。', 'warning');
     } finally {
-        state.heartbeatBusy = false;
+        if (state.heartbeatToken === reqToken) {
+            state.heartbeatBusy = false;
+        }
     }
 }
 
@@ -7190,6 +7261,7 @@ async function refillHeartbeatQueueIfNeeded() {
         return;
     }
     const startEpoch = state.accountEpoch;
+    const reqToken = ++state.heartbeatToken;
     state.heartbeatBusy = true;
     try {
         const likedPlaylist = state.playerPlaylists.find(
@@ -7204,7 +7276,7 @@ async function refillHeartbeatQueueIfNeeded() {
             params.set('start_song_id', String(state.playerSong.id));
         }
         const result = await api(`/intelligence-list?${params.toString()}`, { timeoutMs: 25_000 });
-        if (state.accountEpoch !== startEpoch || !heartbeatEnabled()) {
+        if (state.accountEpoch !== startEpoch || state.heartbeatToken !== reqToken || !heartbeatEnabled()) {
             return;
         }
         const existingIds = new Set(state.playerQueue.map(item => String(item?.id || '')));
@@ -7216,9 +7288,12 @@ async function refillHeartbeatQueueIfNeeded() {
     } catch {
         // Silent background refill failure falls back to existing queue wrap-around.
     } finally {
-        state.heartbeatBusy = false;
+        if (state.heartbeatToken === reqToken) {
+            state.heartbeatBusy = false;
+        }
     }
 }
+// --- END_HEARTBEAT_FLOW ---
 
 async function playLoadedTracks({ shuffle = false } = {}) {
     const tracks = state.playerPlaylistTracks;
@@ -8050,6 +8125,7 @@ async function playNextPlayerSong({ automatic = false } = {}) {
     }
     const startLoadToken = state.playerLoadToken;
     const startEpoch = state.accountEpoch;
+    const startCharacterName = activeCharacterName();
     try {
         const currentId = String(state.playerSong?.id || '');
         const currentIndex = state.playerQueue.findIndex(
@@ -8095,8 +8171,7 @@ async function playNextPlayerSong({ automatic = false } = {}) {
                     item => String(item.id) === String(parsed?.songId),
                 ) || null;
                 if (selected) {
-                    autoNextReason = normalizeCharacterRecommendation(parsed?.reason, selected)
-                        || truncateGeneratedText(parsed?.reason, 100);
+                    autoNextReason = extractPersistedRecommendationReason(parsed?.reason, 160);
                 }
             } catch {
                 selected = null;
@@ -8124,7 +8199,7 @@ async function playNextPlayerSong({ automatic = false } = {}) {
                 artist: selected.artist || '',
                 coverUrl: selected.coverUrl || '',
                 reason: autoNextReason,
-                characterName: activeCharacterName(),
+                characterName: startCharacterName,
                 source: 'autoNext',
                 createdAt: Date.now(),
             }]);
@@ -8148,7 +8223,7 @@ async function playNextPlayerSong({ automatic = false } = {}) {
         setMessage(
             automatic
                 ? (autoNextReason
-                    ? `${activeCharacterName()} 切到了《${selected.name || '下一首'}》：“${autoNextReason}”`
+                    ? `${startCharacterName} 切到了《${selected.name || '下一首'}》：“${autoNextReason}”`
                     : `已自动切换到《${selected.name || '下一首'}》。`)
                 : `已切换到《${selected.name || '下一首'}》。`,
             'success',
@@ -10511,6 +10586,7 @@ async function chooseSongs(candidates, { existingPlaylistTracks = [] } = {}) {
             return {
                 id,
                 reason: song ? normalizeCharacterRecommendation(item?.reason, song) : '',
+                fullReason: song ? extractPersistedRecommendationReason(item?.reason, 160) : '',
             };
         })
         .filter(item => item.id && candidateIds.has(item.id) && !used.has(item.id) && used.add(item.id))
@@ -10753,6 +10829,7 @@ async function runCreateFlow() {
     const startEpoch = state.accountEpoch;
     const startAccountId = state.activeAccountId;
     const startAccountUid = state.activeAccountUid;
+    const startCharacterName = activeCharacterName();
     const plan = await generatePersonaPlan({ withName: true });
     if (!plan.playlistName) {
         plan.playlistName = `${activeCharacterName()}的歌单`;
@@ -10799,8 +10876,8 @@ async function runCreateFlow() {
         songName: item.name,
         artist: item.artist,
         coverUrl: item.coverUrl,
-        reason: item.reason,
-        characterName: activeCharacterName(),
+        reason: item.fullReason,
+        characterName: startCharacterName,
         source: 'create',
         playlistId: created.playlist_id,
         playlistName: created.name,
@@ -10862,6 +10939,7 @@ async function runAddToCurrentFlow() {
     const startEpoch = state.accountEpoch;
     const startAccountId = state.activeAccountId;
     const startAccountUid = state.activeAccountUid;
+    const startCharacterName = activeCharacterName();
     if (!state.currentPlaylist?.id) {
         throw new Error('当前没有歌单，请先点击「新建歌单」');
     }
@@ -10899,8 +10977,8 @@ async function runAddToCurrentFlow() {
         songName: item.name,
         artist: item.artist,
         coverUrl: item.coverUrl,
-        reason: item.reason,
-        characterName: activeCharacterName(),
+        reason: item.fullReason,
+        characterName: startCharacterName,
         source: 'add',
         playlistId: targetPlaylistId,
         playlistName: targetPlaylistName,
@@ -10924,7 +11002,7 @@ async function switchAccount() {
     if (state.togetherEnabled && state.inTogetherRoom) {
         setMessage('切换账号将离开当前一起听房间。', 'info');
     }
-    state.accountEpoch += 1;
+    state.accountEpoch += 1; resetHeartbeatState();
     await api('/switch-account', { method: 'POST', body: { accountId } });
     state.activeAccountId = accountId;
     state.activeAccountUid = '';
@@ -15141,7 +15219,7 @@ function injectStyles() {
             left: 50%;
             bottom: calc(100% + 7px);
             top: auto;
-            transform: translateX(-50%) translateY(4px) scale(.97);
+            transform: translateX(calc(-50% + var(--nmc-bar-shift, 0px))) translateY(4px) scale(.97);
             z-index: 4;
             display: flex;
             align-items: center;
@@ -15174,7 +15252,7 @@ function injectStyles() {
         .nmcnative-floating-lyrics.nmcnative-float-bar-below .nmcnative-float-bar {
             bottom: auto;
             top: calc(100% + 7px);
-            transform: translateX(-50%) translateY(-4px) scale(.97);
+            transform: translateX(calc(-50% + var(--nmc-bar-shift, 0px))) translateY(-4px) scale(.97);
         }
         .nmcnative-floating-lyrics.nmcnative-float-bar-below .nmcnative-float-bar::after {
             top: -12px;
@@ -15190,7 +15268,7 @@ function injectStyles() {
                 opacity: 1;
                 visibility: visible;
                 pointer-events: auto;
-                transform: translateX(-50%) translateY(0) scale(1);
+                transform: translateX(calc(-50% + var(--nmc-bar-shift, 0px))) translateY(0) scale(1);
             }
         }
         .nmcnative-floating-lyrics.nmcnative-float-expanded .nmcnative-float-bar,
@@ -15198,7 +15276,7 @@ function injectStyles() {
             opacity: 1;
             visibility: visible;
             pointer-events: auto;
-            transform: translateX(-50%) translateY(0) scale(1);
+            transform: translateX(calc(-50% + var(--nmc-bar-shift, 0px))) translateY(0) scale(1);
         }
         .nmcnative-floating-lyrics .nmcnative-float-grip {
             font-size: .62rem;
@@ -16942,7 +17020,7 @@ function bindEvents() {
             }
             const deletingActive = accountId === state.activeAccountId;
             if (deletingActive) {
-                state.accountEpoch += 1;
+                state.accountEpoch += 1; resetHeartbeatState();
             }
             const removed = await api('/remove-account', { method: 'POST', body: { accountId } });
             clearCommentedSongsForAccount(accountId);
@@ -16996,7 +17074,7 @@ function bindEvents() {
             if (!label) {
                 throw new Error('账号标签不能为空');
             }
-            state.accountEpoch += 1;
+            state.accountEpoch += 1; resetHeartbeatState();
             await api('/add-account', { method: 'POST', body: { accountId, label, activate: true } });
             state.activeAccountId = accountId;
             state.activeAccountUid = '';
@@ -17033,7 +17111,7 @@ function bindEvents() {
     element('nmcnativeLogout').addEventListener('click', () => {
         void withBusy('正在退出账号...', async () => {
             const accountId = element('nmcnativeAccountSelect').value;
-            state.accountEpoch += 1;
+            state.accountEpoch += 1; resetHeartbeatState();
             await api('/logout', { method: 'POST', body: { accountId } });
             closeQrPanel();
             resetTogetherPanel();
@@ -17143,7 +17221,6 @@ function bindEvents() {
         const recSheet = element('nmcnativeRecHistoryDetails');
         if (recSheet) {
             recSheet.open = true;
-            recSheet.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
         }
     });
     document.querySelectorAll('[data-nmcnative-rec-filter]').forEach(btn => {
